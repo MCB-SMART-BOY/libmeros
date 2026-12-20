@@ -7,7 +7,7 @@
 ## 反查谁引用了这篇笔记
 
 ```sh
-cargo add libmeros@0.1.0
+cargo add libmeros@0.1.1
 ```
 
 ```rust
@@ -58,4 +58,26 @@ fn main() -> Result<(), MerosError> {
 
 旧版 `meros 0.3` 的类型仍然独立。跨包传递对象前，请按[升级说明](https://github.com/MCB-SMART-BOY/meros/blob/v0.4.0/docs/releases/v0.4.md)同步调整依赖。不同 Store 中数值相同的编号仍可能指向不同的对象。
 
-[API 文档](https://docs.rs/libmeros/0.1.0/libmeros/) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0
+## 在本仓库验证改动
+
+使用稳定版 Rust，在仓库根目录运行 `cargo xtask help`。主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.1/xtask/src/main.rs)有独立工作区和锁文件。库与工具均无第三方依赖，使用者无需安装 xtask。
+
+| 要检查的内容 | 命令 |
+| --- | --- |
+| 日常开发 | `cargo xtask quick` 检查所有目标的常规依赖和构建依赖仍为空，检查格式、Clippy，运行默认及全部特性测试和三个示例 |
+| 关系反查、重复引用及事务重试 | `cargo xtask smoke` 只运行三个示例 |
+| 跨进程快照恢复、读视图和事务回滚 | `cargo xtask replay` 运行对应的三个集成测试目标 |
+| 长序列回归 | `cargo xtask stress` 用 release 配置单独跑默认忽略的 [10,000 步差分测试](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.1/tests/state_machine.rs)，每步核对查询和索引 |
+| 裸机库构建 | `cargo xtask portable` 分别编译默认配置和 `fallible-writes`，不在硬件上运行 |
+| 本地复跑 CI | `cargo xtask ci` 顺序运行 quick、stress、portable 和 Cargo 打包校验 |
+| 发布预演 | `cargo xtask release-check` 复用 quick、stress 和 portable，通过 crates.io 试发布打包、解包并验证一次，不上传 |
+
+首次使用 ci 或 portable 前运行 `rustup component add rustfmt clippy` 和 `rustup target add riscv64gc-unknown-none-elf`。修改尚未提交时可先用 quick 和 portable。打包遵循 Cargo 的工作树检查。发布预演可能访问注册表。
+
+要比较下游使用锁定的 crates.io 依赖和本地候选库时的行为，请在 Linux 上按照 [Meros 验证指南](https://github.com/MCB-SMART-BOY/meros/blob/v0.4.4/docs/engineering/verification.md#candidates)将五个仓库放在同一目录，在 **meros 仓库根目录**运行以下命令。两个标签指定索引和集合工具回放用的 Meros 仓库快照。
+
+```sh
+cargo xtask candidates --projects .. --before v0.4.2 --after v0.4.3
+```
+
+[API 文档](https://docs.rs/libmeros/0.1.1/libmeros/) · [变更记录](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.1/CHANGELOG.md) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0

@@ -1,6 +1,6 @@
 [package]
 name = "libmeros"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "In-memory relational computing with named roles, relation identity, sets and transactions for no_std + alloc"
 license = "MIT OR Apache-2.0"
@@ -8,7 +8,7 @@ repository = "https://github.com/MCB-SMART-BOY/libmeros"
 readme = "README.md"
 keywords = ["relations", "graph", "in-memory", "no-std", "transactions"]
 categories = ["data-structures", "no-std"]
-exclude = ["/.github/"]
+exclude = ["/.cargo/", "/.github/", "/xtask/"]
 
 [features]
 fallible-writes = []

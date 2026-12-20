@@ -13,10 +13,4 @@ jobs:
       - run: rustup default stable
       - run: rustup component add clippy rustfmt
       - run: rustup target add riscv64gc-unknown-none-elf
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked
-      - run: cargo test --locked --all-features
-      - run: cargo build --locked --lib --target riscv64gc-unknown-none-elf
-      - run: cargo run --locked --example review && cargo run --locked --example transaction
-      - run: cargo package --locked
+      - run: cargo xtask ci

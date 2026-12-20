@@ -54,6 +54,8 @@ fn main() -> Result<(), MerosError> {
 
 本库从 [Meros 的计算实现](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/crates) 提取，保留原实现的[语义规范](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/specs)作为行为参照。源码注释中的 `specs/` 指向该版本。独立包自行版本化，0.x 期间公开接口可能变化。
 
-新项目可以直接使用本库。已使用 `meros` 的项目可继续使用原入口，特别是依赖其 DAG、线程运行时或变更窗口的项目。两个包各自定义 Rust 类型，跨包传递 Store 或编号前需迁移整个调用边界。相同的数值不能证明两份数据指向同一对象。
+只需关系计算时直接使用本库。需要双向链接简写、DAG、变更窗口或可选主机线程时，添加 [meros 0.4](https://crates.io/crates/meros/0.4.0)。它直接依赖本库。只要 Cargo 解析到同一来源、同一版本的 `libmeros`，就可以将现有 Store 传给 `meros::Links`，共享编号、错误和事务。
+
+旧版 `meros 0.3` 的类型仍然独立。跨包传递对象前，请按[升级说明](https://github.com/MCB-SMART-BOY/meros/blob/v0.4.0/docs/releases/v0.4.md)同步调整依赖。不同 Store 中数值相同的编号仍可能指向不同的对象。
 
 [API 文档](https://docs.rs/libmeros/0.1.0/libmeros/) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0

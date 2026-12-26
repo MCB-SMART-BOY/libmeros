@@ -14,7 +14,7 @@
 ## 反查谁引用了这篇笔记
 
 ```sh
-cargo add libmeros@0.1.2
+cargo add libmeros@0.1.3
 ```
 
 ```rust
@@ -57,6 +57,34 @@ fn main() -> Result<(), MerosError> {
 
 编号只在各自 Store 内有意义。回滚不会回收已发出的编号，也不会撤销应用在闭包内做的外部操作。可选的 `fallible-writes` 只检查撤销日志和关系绑定的空间预留，堆耗尽仍可能终止程序。
 
+## 回滚后如何保存快照
+
+事务内可以用 `tx.snapshot()` 读取本次写入。导出持久化快照要等事务结束。调用 `tx.rollback()` 后句柄仍可继续使用，直到提交或释放。若写入已经失败，闭包随后返回的其他错误不会覆盖第一次写入错误。
+
+```rust
+use libmeros::{BoundStore, CodecRegistry, Provenance::Declared, StoreId};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let id = StoreId::new("notes")?;
+    let mut db = BoundStore::new(id.clone());
+    let registry = CodecRegistry::new(); // 本例只保存显式集合，没有数据载荷。
+    let before = db.revision();
+    let abandoned = {
+        let mut tx = db.begin_transaction();
+        tx.create_scope([], Declared)?.object_id()
+    }; // 未提交就释放，自动回滚。
+    assert_eq!(db.revision(), before);
+    let bytes = db.export(&registry)?;
+    drop(db);
+    let mut restored = BoundStore::recover(&bytes, &id, &registry)?;
+    assert!(!restored.exists(abandoned));
+    assert!(restored.create_scope([], Declared)?.object_id() > abandoned);
+    Ok(())
+}
+```
+
+回滚可能只改变下一个可用编号。若需要跨重启保留已发编号，应用不能仅凭 `revision()` 未变就跳过保存。同一身份的 `recover` 需要应用确认快照是最新可信状态，旧快照另开分支用 `import_as` 并指定新 `StoreId`。跨库传递引用用 `ObjectRef` 配合 `resolve` 校验身份和对象是否仍存在。CSR v1 不保存动态集合的谓词。
+
 ## 与 Meros 的关系
 
 本库从 [Meros 的计算实现](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/crates) 提取，保留原实现的[语义规范](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/specs)作为行为参照。源码注释中的 `specs/` 指向该版本。独立包自行版本化，0.x 期间公开接口可能变化。
@@ -67,14 +95,14 @@ fn main() -> Result<(), MerosError> {
 
 ## 在本仓库验证改动
 
-使用稳定版 Rust，在仓库根目录运行 `cargo xtask help`。主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.2/xtask/src/main.rs)有独立工作区和锁文件。库与工具均无第三方依赖，使用者无需安装 xtask。
+使用稳定版 Rust，在仓库根目录运行 `cargo xtask help`。主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/xtask/src/main.rs)有独立工作区和锁文件。库与工具均无第三方依赖，使用者无需安装 xtask。
 
 | 要检查的内容 | 命令 |
 | --- | --- |
 | 日常开发 | `cargo xtask quick` 检查所有目标的常规依赖和构建依赖仍为空，检查格式、Clippy，运行默认及全部特性测试和三个示例 |
 | 关系反查、重复引用及事务重试 | `cargo xtask smoke` 只运行三个示例 |
-| 跨进程快照恢复、读视图和事务回滚 | `cargo xtask replay` 运行对应的三个集成测试目标 |
-| 长序列回归 | `cargo xtask stress` 用 release 配置单独跑默认忽略的 [10,000 步差分测试](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.2/tests/state_machine.rs)，每步核对查询和索引 |
+| 快照和事务回放 | `cargo xtask replay` 覆盖跨进程恢复、身份与计数器校验、读视图、显式和动态集合、关系索引及回滚 |
+| 长序列回归 | `cargo xtask stress` 用 release 配置单独跑默认忽略的 [10,000 步差分测试](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/tests/state_machine.rs)，每步核对查询和索引 |
 | 裸机库构建 | `cargo xtask portable` 分别编译默认配置和 `fallible-writes`，不在硬件上运行 |
 | 本地复跑 CI | `cargo xtask ci` 顺序运行 quick、stress、portable 和 Cargo 打包校验 |
 | 发布预演 | `cargo xtask release-check` 复用 quick、stress 和 portable，通过 crates.io 试发布打包、解包并验证一次，不上传 |
@@ -87,4 +115,4 @@ fn main() -> Result<(), MerosError> {
 cargo xtask candidates --projects .. --before v0.4.2 --after v0.4.3
 ```
 
-[API 文档](https://docs.rs/libmeros/0.1.2/libmeros/) · [变更记录](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.2/CHANGELOG.md) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0
+[API 文档](https://docs.rs/libmeros/0.1.3/libmeros/) · [变更记录](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/CHANGELOG.md) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0

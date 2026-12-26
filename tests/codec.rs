@@ -4,9 +4,9 @@
 //! export guards, corruption handling and clone/import independence.
 
 use libmeros::composition::{
-    AlgebraicAnnotation, BoundStore, CodecError, CodecRegistry, DeriveExt, DeriveTransactionExt,
-    MerosError, Multiplicity, ObjectId, ObjectRef, Provenance, RoleTarget, SchemaId, Store,
-    StoreId,
+    AlgebraicAnnotation, BoundStore, CodecError, CodecRegistry, CodecState, DeriveExt,
+    DeriveTransactionExt, MerosError, Multiplicity, ObjectId, ObjectRef, Provenance, RoleTarget,
+    SchemaId, Store, StoreId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,10 +473,22 @@ fn round_trip_preserves_state_queries_and_history() {
     assert!(cloned.exists(cloned_id));
     assert!(!store.exists(cloned_id));
 
-    let extra = store
-        .clone_as(store_id("store-clone-2"), &registry)
-        .unwrap();
+    let branch = store_id("store-clone-2");
+    let extra = store.clone_as(branch.clone(), &registry).unwrap();
+    assert_eq!(extra.store_id(), &branch);
     assert_eq!(extra.revision(), store.revision());
+    assert_eq!(extra.next_id_raw(), store.next_id_raw());
+    assert_eq!(
+        extra.resolve(&ObjectRef::new(branch.clone(), product)),
+        Ok(product)
+    );
+    assert_eq!(
+        extra.resolve(&ref_source),
+        Err(CodecError::ForeignReference {
+            expected: branch,
+            actual: store.store_id().clone(),
+        })
+    );
 }
 
 #[test]

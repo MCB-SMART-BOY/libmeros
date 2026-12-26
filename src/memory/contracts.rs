@@ -399,8 +399,8 @@ impl CodecState for Store {
     ) -> Result<Self, CodecError> {
         use crate::memory::index::Indexes;
         use crate::memory::object::{PayloadData, RelationData, ScopeData};
-        use core::num::NonZeroU64;
-        let next_id = NonZeroU64::new(data.next_id).ok_or(CodecError::InvalidNextId)?;
+        // This entry point also accepts state from third-party decoders.
+        let next_id = data.checked_next_id()?;
         let mut objects = BTreeMap::new();
         let mut indexes = Indexes::default();
         for (id, object) in data.objects {

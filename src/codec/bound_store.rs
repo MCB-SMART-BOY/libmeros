@@ -14,7 +14,7 @@ use crate::types::{
     CodecError, MerosError, ObjectId, ObjectRef, RelationId, Revision, SchemaId, ScopeId, StoreId,
 };
 
-use crate::codec::{CodecRegistry, CodecState, StateCodec};
+use crate::codec::{CodecRegistry, CodecState, DecodedCodecState, StateCodec, checked_counters};
 
 /// A Store bound to an immutable persisted StoreId and paired with a selected
 /// [`StateCodec`] implementation.
@@ -220,8 +220,12 @@ where
 {
     /// Export the committed semantic state through the selected codec.
     pub fn export(&self, registry: &CodecRegistry) -> Result<Vec<u8>, CodecError> {
-        self.codec
-            .encode(&self.id, &self.store, self.store.revision(), registry)
+        if self.store.transaction_active() {
+            return Err(CodecError::TransactionActive);
+        }
+        let revision = self.store.revision();
+        checked_counters(revision.as_u64(), self.store.next_id_raw())?;
+        self.codec.encode(&self.id, &self.store, revision, registry)
     }
 }
 
@@ -230,7 +234,17 @@ where
     S: CodecState,
     C: StateCodec + Default,
 {
-    /// Recover a store state under the recorded `expected_id` through the codec.
+    // Check the handoff even when both codec and store are custom implementations.
+    fn restore(id: StoreId, codec: C, decoded: DecodedCodecState) -> Result<Self, CodecError> {
+        decoded.data.checked_next_id()?;
+        let store = S::from_codec_state(decoded.data, decoded.type_registry)?;
+        Ok(Self { id, store, codec })
+    }
+
+    /// Recover the latest trusted snapshot under its recorded `expected_id`.
+    /// The caller must rule out stale snapshots. A rollback can consume ids
+    /// without changing the revision. Use [`Self::import_as`] to branch from
+    /// an older snapshot under a new identity.
     pub fn recover(
         bytes: &[u8],
         expected_id: &StoreId,
@@ -244,12 +258,7 @@ where
                 actual: decoded.store_id,
             });
         }
-        let store = S::from_codec_state(decoded.data, decoded.type_registry)?;
-        Ok(Self {
-            id: expected_id.clone(),
-            store,
-            codec,
-        })
+        Self::restore(expected_id.clone(), codec, decoded)
     }
 
     /// Decode an exchange stream into an independent store with a new id.
@@ -263,12 +272,7 @@ where
         if new_id == decoded.store_id {
             return Err(CodecError::SameStoreId(new_id));
         }
-        let store = S::from_codec_state(decoded.data, decoded.type_registry)?;
-        Ok(Self {
-            id: new_id,
-            store,
-            codec,
-        })
+        Self::restore(new_id, codec, decoded)
     }
 
     /// Clone the committed state into a new independent store with a new id.
@@ -280,7 +284,12 @@ where
             return Err(CodecError::SameStoreId(new_id));
         }
         let bytes = self.export(registry)?;
-        Self::import_as(&bytes, new_id, registry)
+        // Unlike import, a clone has a known source namespace to verify.
+        let source = Self::recover(&bytes, &self.id, registry)?;
+        Ok(Self {
+            id: new_id,
+            ..source
+        })
     }
 }
 

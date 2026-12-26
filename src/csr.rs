@@ -10,7 +10,7 @@ use alloc::{
 
 use crate::codec::{
     CodecError, CodecObject, CodecRegistry, CodecState, CodecStateData, DecodedCodecState,
-    StateCodec,
+    StateCodec, check_object_ids, checked_counters,
 };
 use crate::derivation::Lineage;
 use crate::object::TypeRegistry;
@@ -67,16 +67,9 @@ impl CsrCodec {
             return Err(CodecError::TransactionActive);
         }
         let revision_raw = revision.as_u64();
-        if revision_raw == u64::MAX {
-            return Err(CodecError::CounterExhausted {
-                counter: "revision",
-            });
-        }
-        let next_id_raw = state.next_id_raw();
-        if next_id_raw == u64::MAX {
-            return Err(CodecError::CounterExhausted { counter: "next_id" });
-        }
+        let next_id = checked_counters(revision_raw, state.next_id_raw())?;
         let objects = state.codec_objects();
+        check_object_ids(&objects, next_id)?;
         for (id, object) in &objects {
             if matches!(object, CodecObject::Dynamic) {
                 return Err(CodecError::DynamicScopeNotPersistable(*id));
@@ -94,7 +87,7 @@ impl CsrCodec {
         writer.u32(FORMAT_VERSION);
         writer.bytes_limited(store_id.as_bytes(), "store_id", MAX_STRING_BYTES)?;
         writer.u64(revision_raw);
-        writer.u64(next_id_raw);
+        writer.u64(next_id.get());
         writer.count(type_keys.len())?;
         for key in &type_keys {
             writer.str(key)?;
@@ -229,17 +222,7 @@ impl CsrCodec {
         let store_id = StoreId::new(reader.bytes_limited("store_id", MAX_STRING_BYTES)?)?;
         let revision_raw = reader.u64()?;
         let next_id_raw = reader.u64()?;
-        if revision_raw == u64::MAX {
-            return Err(CodecError::CounterExhausted {
-                counter: "revision",
-            });
-        }
-        if next_id_raw == u64::MAX {
-            return Err(CodecError::CounterExhausted { counter: "next_id" });
-        }
-        if next_id_raw == 0 {
-            return Err(CodecError::InvalidNextId);
-        }
+        checked_counters(revision_raw, next_id_raw)?;
 
         let type_count = reader.count("type_keys")?;
         let mut type_keys = BTreeMap::new();
@@ -1020,12 +1003,14 @@ mod resource_limit_and_fuzz_tests {
     use alloc::{collections::BTreeMap, vec};
     use core::any::TypeId;
 
-    #[derive(Default)]
-    struct TestState;
+    struct TestState {
+        next_id: u64,
+        scope: Option<ObjectId>,
+    }
 
     impl CodecState for TestState {
         fn next_id_raw(&self) -> u64 {
-            1
+            self.next_id
         }
         fn transaction_active(&self) -> bool {
             false
@@ -1040,7 +1025,18 @@ mod resource_limit_and_fuzz_tests {
             BTreeMap::new()
         }
         fn codec_objects(&self) -> BTreeMap<ObjectId, CodecObject> {
-            BTreeMap::new()
+            self.scope
+                .into_iter()
+                .map(|id| {
+                    (
+                        id,
+                        CodecObject::Scope {
+                            members: BTreeSet::new(),
+                            provenance: Provenance::Declared,
+                        },
+                    )
+                })
+                .collect()
         }
         fn codec_lineages(&self) -> BTreeMap<ObjectId, Lineage> {
             BTreeMap::new()
@@ -1049,7 +1045,7 @@ mod resource_limit_and_fuzz_tests {
             _data: CodecStateData,
             _type_registry: TypeRegistry,
         ) -> Result<Self, CodecError> {
-            Ok(Self)
+            unreachable!("test fixture only supports export")
         }
     }
 
@@ -1057,11 +1053,34 @@ mod resource_limit_and_fuzz_tests {
         CsrCodec
             .encode_store(
                 &StoreId::new("resource-test").unwrap(),
-                &TestState,
+                &TestState {
+                    next_id: 1,
+                    scope: None,
+                },
                 Revision::from_raw(0),
                 &CodecRegistry::new(),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn csr_refuses_to_encode_an_unrecoverable_high_water_mark() {
+        let encode = |next_id, scope| {
+            CsrCodec.encode_store(
+                &StoreId::new("custom").unwrap(),
+                &TestState { next_id, scope },
+                Revision::from_raw(1),
+                &CodecRegistry::new(),
+            )
+        };
+        let id = ObjectId::from_raw(8).unwrap();
+        assert_eq!(encode(0, None), Err(CodecError::InvalidNextId));
+        assert_eq!(encode(8, Some(id)), Err(CodecError::ObjectIdOutOfRange(id)));
+        let bytes = encode(12, Some(id)).unwrap();
+        let restored = CsrCodec
+            .decode_store(&bytes, &CodecRegistry::new())
+            .unwrap();
+        assert_eq!(restored.data.next_id, 12);
     }
 
     #[test]

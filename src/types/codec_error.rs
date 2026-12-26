@@ -51,8 +51,7 @@ pub enum CodecError {
     StoreIdMismatch { expected: StoreId, actual: StoreId },
     /// Clone/import must use a new StoreId distinct from the source.
     SameStoreId(StoreId),
-    /// Export refused because an active or forgotten transaction left the
-    /// store in a non-committed / B04-violated state.
+    /// A state exchange cannot include an active or forgotten transaction.
     TransactionActive,
     /// First version refuses to persist any predicate-defined Dynamic Scope.
     DynamicScopeNotPersistable(ObjectId),
@@ -145,7 +144,7 @@ impl fmt::Display for CodecError {
                 id
             ),
             Self::TransactionActive => {
-                f.write_str("cannot export a store with an active or unsettled transaction")
+                f.write_str("cannot exchange a store with an active or unsettled transaction")
             }
             Self::DynamicScopeNotPersistable(id) => write!(
                 f,

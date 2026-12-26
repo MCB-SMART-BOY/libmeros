@@ -11,7 +11,10 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::any::{Any, TypeId};
+use core::{
+    any::{Any, TypeId},
+    num::NonZeroU64,
+};
 
 use crate::derivation::Lineage;
 use crate::object::TypeRegistry;
@@ -255,11 +258,47 @@ pub struct CodecStateData {
     pub lineages: BTreeMap<ObjectId, Lineage>,
 }
 
+// Both directions of a state exchange require room for the next write.
+pub(crate) fn checked_counters(revision: u64, next_id: u64) -> Result<NonZeroU64, CodecError> {
+    if revision == u64::MAX {
+        return Err(CodecError::CounterExhausted {
+            counter: "revision",
+        });
+    }
+    if next_id == u64::MAX {
+        return Err(CodecError::CounterExhausted { counter: "next_id" });
+    }
+    NonZeroU64::new(next_id).ok_or(CodecError::InvalidNextId)
+}
+
+// Gaps are legal after deletion or rollback. Never derive next_id from live ids.
+pub(crate) fn check_object_ids(
+    objects: &BTreeMap<ObjectId, CodecObject>,
+    next_id: NonZeroU64,
+) -> Result<(), CodecError> {
+    if let Some((&id, _)) = objects.range(ObjectId::from_nonzero(next_id)..).next() {
+        return Err(CodecError::ObjectIdOutOfRange(id));
+    }
+    Ok(())
+}
+
+impl CodecStateData {
+    pub(crate) fn checked_next_id(&self) -> Result<NonZeroU64, CodecError> {
+        if self.transaction_active {
+            return Err(CodecError::TransactionActive);
+        }
+        let next_id = checked_counters(self.revision.as_u64(), self.next_id)?;
+        check_object_ids(&self.objects, next_id)?;
+        Ok(next_id)
+    }
+}
+
 /// Store-side state access contract needed by format implementations.
 pub trait CodecState {
     /// Raw next-id high-water mark.
     fn next_id_raw(&self) -> u64;
-    /// Whether an active transaction prevents export.
+    /// True from begin until the handle is settled, including after an
+    /// explicit rollback that leaves the handle usable.
     fn transaction_active(&self) -> bool;
     /// Registered type keys in deterministic order.
     fn type_keys(&self) -> Vec<String>;

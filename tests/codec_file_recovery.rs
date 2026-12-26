@@ -7,8 +7,8 @@
 use std::path::PathBuf;
 
 use libmeros::composition::{
-    AlgebraicAnnotation, BoundStore, CodecError, CodecRegistry, DeriveExt, Multiplicity, ObjectId,
-    Provenance, RoleTarget, StoreId,
+    AlgebraicAnnotation, BoundStore, CodecError, CodecRegistry, CsrCodec, DeriveExt, Multiplicity,
+    ObjectId, ObjectRef, Provenance, RoleTarget, StoreId,
 };
 
 const CHILD_ENV: &str = "MEROS_CODEC_FILE_CHILD";
@@ -191,8 +191,26 @@ fn new_process_codec_recovery_round_trip() {
     }
 
     let registry = registry();
-    let source = build_store();
+    let mut source = build_store();
     let source_revision = source.revision();
+    let id = source.store_id().clone();
+    let burned = {
+        let mut tx = source.begin_transaction();
+        let scope = tx
+            .create_scope([], Provenance::Declared)
+            .unwrap()
+            .object_id();
+        let export = |state: &libmeros::Store| {
+            CsrCodec.encode_store(&id, state, state.revision(), &registry)
+        };
+        assert_eq!(export(&tx), Err(CodecError::TransactionActive));
+        tx.rollback();
+        assert!(!tx.exists(scope));
+        // Explicit rollback keeps the transaction handle open.
+        assert_eq!(export(&tx), Err(CodecError::TransactionActive));
+        scope
+    };
+    assert_eq!(source.revision(), source_revision);
     let source_bytes = source.export(&registry).unwrap();
     let dir = std::env::temp_dir();
     let pid = std::process::id();
@@ -237,6 +255,11 @@ fn new_process_codec_recovery_round_trip() {
         .find(|id| recovered.get::<Entry>(*id).unwrap().name == "child-added")
         .unwrap();
     assert!(recovered.exists(child_id));
+    assert_eq!(child_id.as_raw(), burned.as_raw() + 1);
+    assert_eq!(
+        recovered.resolve(&ObjectRef::new(id, burned)),
+        Err(CodecError::UnknownReferencedObject(burned))
+    );
     assert_eq!(recovered.derive().unwrap(), 0);
     // Source process store never saw the child mutation: independence check.
     assert_eq!(source.revision(), source_revision);

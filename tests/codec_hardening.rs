@@ -3,7 +3,8 @@
 //! namespace resolution.
 
 use libmeros::composition::{
-    BoundStore, CodecError, CodecRegistry, ObjectId, ObjectRef, Provenance, StoreId,
+    BoundStore, CodecError, CodecRegistry, CodecState, CsrCodec, DecodedCodecState,
+    ModularBoundStore, ObjectId, ObjectRef, Provenance, Revision, StateCodec, Store, StoreId,
 };
 
 fn sid(value: &str) -> StoreId {
@@ -12,6 +13,99 @@ fn sid(value: &str) -> StoreId {
 
 fn empty_codec_bytes(store: &BoundStore, registry: &CodecRegistry) -> Vec<u8> {
     store.export(registry).unwrap()
+}
+
+// Simulate a codec that ignores the live state and returns a different store's
+// valid snapshot. BoundStore owns the transaction and namespace boundaries.
+#[derive(Default)]
+struct WrongSnapshot;
+
+impl StateCodec for WrongSnapshot {
+    fn format_version(&self) -> u32 {
+        CsrCodec.format_version()
+    }
+
+    fn encode(
+        &self,
+        _: &StoreId,
+        _: &dyn CodecState,
+        _: Revision,
+        registry: &CodecRegistry,
+    ) -> Result<Vec<u8>, CodecError> {
+        BoundStore::new(sid("unrelated")).export(registry)
+    }
+
+    fn decode(
+        &self,
+        bytes: &[u8],
+        registry: &CodecRegistry,
+    ) -> Result<DecodedCodecState, CodecError> {
+        CsrCodec.decode_store(bytes, registry)
+    }
+}
+
+#[test]
+fn bound_store_checks_the_source_namespace_when_cloning() {
+    let store = ModularBoundStore::<Store, WrongSnapshot>::new(sid("source"));
+    assert_eq!(
+        store
+            .clone_as(sid("branch"), &CodecRegistry::new())
+            .unwrap_err(),
+        CodecError::StoreIdMismatch {
+            expected: sid("source"),
+            actual: sid("unrelated")
+        },
+    );
+}
+
+#[test]
+fn bound_store_rejects_unsettled_transactions_before_calling_a_custom_codec() {
+    let mut store = ModularBoundStore::<Store, WrongSnapshot>::new(sid("source"));
+    std::mem::forget(store.begin_transaction());
+    assert_eq!(
+        store.export(&CodecRegistry::new()),
+        Err(CodecError::TransactionActive)
+    );
+}
+
+#[test]
+fn memory_restore_rejects_inconsistent_metadata_before_rebuilding_indexes() {
+    let registry = CodecRegistry::new();
+    let mut store = BoundStore::new(sid("two-scopes"));
+    let member = store
+        .create_scope([], Provenance::Declared)
+        .unwrap()
+        .object_id();
+    let scope = store
+        .create_scope([member], Provenance::Declared)
+        .unwrap()
+        .object_id();
+    let bytes = store.export(&registry).unwrap();
+    // A custom decoder must not be able to make the next write reuse a live id.
+    let restore = |active, revision, next_id| {
+        let mut state = CsrCodec.decode_store(&bytes, &registry).unwrap();
+        state.data.transaction_active = active;
+        state.data.revision = Revision::from_raw(revision);
+        state.data.next_id = next_id;
+        Store::from_codec_state(state.data, state.type_registry).err()
+    };
+    assert_eq!(
+        restore(false, 2, scope.as_raw()),
+        Some(CodecError::ObjectIdOutOfRange(scope))
+    );
+    assert_eq!(restore(true, 2, 3), Some(CodecError::TransactionActive));
+    assert_eq!(restore(false, 2, 0), Some(CodecError::InvalidNextId));
+    assert_eq!(
+        restore(false, u64::MAX, 3),
+        Some(CodecError::CounterExhausted {
+            counter: "revision"
+        })
+    );
+    assert_eq!(
+        restore(false, 2, u64::MAX),
+        Some(CodecError::CounterExhausted { counter: "next_id" })
+    );
+    assert_eq!(restore(false, u64::MAX - 1, u64::MAX - 1), None);
 }
 
 #[test]

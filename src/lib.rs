@@ -1,3 +1,6 @@
+// rustdoc doesn't copy repository images. Keep its text heading and skip the
+// README logo through the end-of-header comment, sharing the rest verbatim.
+#![doc = "# libmeros\n\n<!--"]
 #![doc = include_str!("../README.md")]
 #![no_std]
 #![forbid(unsafe_code)]

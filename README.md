@@ -1,4 +1,11 @@
-# libmeros
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/logo-light.svg">
+    <img src="assets/brand/logo-light.svg" alt="libmeros" width="314">
+  </picture>
+</h1>
+<!-- End of the repository header. Rustdoc starts with the text below. -->
 
 **An embeddable Rust library for typed objects, sets and named relations.** One crate, zero dependencies, `no_std + alloc`.
 

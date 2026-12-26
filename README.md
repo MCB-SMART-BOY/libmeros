@@ -95,7 +95,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 在本仓库验证改动
 
-使用稳定版 Rust，在仓库根目录运行 `cargo xtask help`。主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/xtask/src/main.rs)有独立工作区和锁文件。库与工具均无第三方依赖，使用者无需安装 xtask。
+仓库通过 [rust-toolchain.toml](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/rust-toolchain.toml) 选择 Rust 的 `stable` 通道，并请求 rustfmt 和 Clippy。开始开发时运行 `rustup update stable`，CI 每次更新到最新稳定版。这里没有另行承诺最低编译器版本。
+
+根目录的 `libmeros` 与主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/xtask/src/main.rs) 共用一个 Cargo 工作区和一份 `Cargo.lock`，使用 Rust 2024 edition。默认构建只选中库。库和工具都没有第三方依赖，发布的 crate 不含 xtask 或仓库工具链配置。运行 `cargo xtask help` 查看命令。
 
 | 要检查的内容 | 命令 |
 | --- | --- |
@@ -107,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 本地复跑 CI | `cargo xtask ci` 顺序运行 quick、stress、portable 和 Cargo 打包校验 |
 | 发布预演 | `cargo xtask release-check` 复用 quick、stress 和 portable，通过 crates.io 试发布打包、解包并验证一次，不上传 |
 
-首次使用 ci 或 portable 前运行 `rustup component add rustfmt clippy` 和 `rustup target add riscv64gc-unknown-none-elf`。修改尚未提交时可先用 quick 和 portable。打包遵循 Cargo 的工作树检查。发布预演可能访问注册表。
+首次使用 `ci`、`portable` 或 `release-check` 前运行 `rustup target add --toolchain stable riscv64gc-unknown-none-elf`。修改尚未提交时可先用 quick 和 portable。CI 和发布预演会检查打包清单，打包遵循 Cargo 的工作树检查。发布预演可能访问注册表。
 
 要比较下游使用锁定的 crates.io 依赖和本地候选库时的行为，请在 Linux 上按照 [Meros 验证指南](https://github.com/MCB-SMART-BOY/meros/blob/v0.4.4/docs/engineering/verification.md#candidates)将五个仓库放在同一目录，在 **meros 仓库根目录**运行以下命令。两个标签指定索引和集合工具回放用的 Meros 仓库快照。
 

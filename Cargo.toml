@@ -1,17 +1,30 @@
+[workspace]
+members = ["xtask"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/MCB-SMART-BOY/libmeros"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [package]
 name = "libmeros"
 version = "0.1.3"
-edition = "2024"
+edition.workspace = true
 description = "In-memory relational computing with named roles, relation identity, sets and transactions for no_std + alloc"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/MCB-SMART-BOY/libmeros"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 keywords = ["relations", "graph", "in-memory", "no-std", "transactions"]
 categories = ["data-structures", "no-std"]
-exclude = ["/.cargo/", "/.github/", "/xtask/"]
+exclude = ["/.cargo/", "/.github/", "/xtask/", "/rust-toolchain.toml"]
 
 [features]
 fallible-writes = []
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true

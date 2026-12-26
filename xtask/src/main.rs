@@ -90,6 +90,7 @@ fn stress() -> Result<(), String> {
         "state_machine",
         "--",
         "--ignored",
+        "--nocapture",
     ])
 }
 
@@ -123,9 +124,19 @@ fn main() -> Result<(), String> {
             "--test",
             "codec_file_recovery",
             "--test",
+            "codec_hardening",
+            "--test",
+            "codec",
+            "--test",
             "snapshot_composition",
             "--test",
             "transaction",
+            "--test",
+            "read_consistency",
+            "--test",
+            "common_store",
+            "--test",
+            "contracts",
         ]),
         "stress" => stress(),
         "portable" => portable(),

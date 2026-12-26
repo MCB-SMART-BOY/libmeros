@@ -101,12 +101,28 @@ fn ac02_recursive_composition_and_terminating_traversal() {
     let reached = store.reachable(holder).unwrap();
     assert!(reached.contains(&link));
 
-    // Cycles terminate. P0 has no in-place member mutation, so a cycle is
-    // built structurally: create s2 first as empty, then… members cannot be
-    // added after creation either. The honest P0 cycle test therefore uses
-    // self-membership, which create_scope allows only if the scope already
-    // exists — it does not. Verify what the model actually guarantees:
-    // reachability on deep nesting terminates and is exact.
+    // Closing the cycle makes the start reachable, but only once.
+    store.add_member(inner, outer).unwrap();
+    assert_eq!(store.reachable(outer).unwrap(), [leaf, inner, outer].into());
+
+    // A self-member is its own deletion blocker, including after rollback.
+    store.add_member(holder, holder).unwrap();
+    let before = store.revision();
+    let err = store.transaction(|tx| {
+        tx.remove_member(holder, link)?;
+        tx.remove(holder)
+    });
+    assert_eq!(
+        err,
+        Err(MerosError::Referenced {
+            object: holder,
+            blockers: vec![holder]
+        })
+    );
+    assert_eq!(store.revision(), before);
+    assert_eq!(store.reachable(holder).unwrap(), [link, holder].into());
+
+    // Deep acyclic nesting must also terminate.
     let mut deep = Store::new();
     deep.register_type::<Zibble>("arb.zibble").unwrap();
     let leaf = deep.insert(Zibble(0), Provenance::Declared).unwrap();
@@ -121,13 +137,7 @@ fn ac02_recursive_composition_and_terminating_traversal() {
     // The start scope is excluded (no cycle): 99 intermediate scopes + leaf.
     assert_eq!(reached.len(), 100, "99 intermediate scopes + the leaf");
 
-    // Self-membership: create_scope validates existence, and a scope cannot
-    // contain itself at creation time. Cycles therefore arise only when a
-    // scope is added as a member of another scope that (transitively) contains
-    // it — impossible under P0's append-only membership. The visited-set
-    // traversal still guarantees termination for any structure presented to
-    // it, which the deep chain above exercises without cycles.
-    let _ = leaf;
+    assert!(reached.contains(&leaf));
 }
 
 // -- AC-03 shared identity ---------------------------------------------------
@@ -153,6 +163,13 @@ fn ac03_shared_identity_across_scopes() {
     assert!(store.members(right).unwrap().any(|m| m == shared));
     assert!(!store.same_members(left, right).unwrap());
     assert!(store.is_subset(left, right).unwrap());
+
+    // Removing a membership does not remove the object or another membership.
+    store.remove_member(left, shared).unwrap();
+    assert!(!store.contains_member(left, shared).unwrap());
+    assert!(store.contains_member(right, shared).unwrap());
+    assert_eq!(store.get::<Zibble>(shared).unwrap().0, 42);
+    store.add_member(left, shared).unwrap();
 
     // Removing the left scope leaves the object intact in the right one.
     store.remove(left).unwrap();

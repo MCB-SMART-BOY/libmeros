@@ -384,7 +384,9 @@ fn the_first_error_aborts_every_later_step_and_commit() {
 
 #[test]
 fn first_write_error_survives_closure_error_through_every_transaction_entry() {
-    use libmeros::composition::{BoundStore, MerosCore, ObjectRead, StoreId, TransactionalStore};
+    use libmeros::composition::{
+        BoundStore, MerosCore, ObjectRead, StoreId, TransactionCoordinator, TransactionalStore,
+    };
 
     let mut store = Store::new();
     let mut core = MerosCore::builder().build().unwrap();
@@ -399,6 +401,7 @@ fn first_write_error_survives_closure_error_through_every_transaction_entry() {
     let results = [
         store.transaction(fail),
         TransactionalStore::transaction(&mut store, fail),
+        store.coordinate(fail),
         core.transaction(fail),
         bound.transaction(fail),
         TransactionalStore::transaction(&mut bound, fail),
@@ -410,6 +413,15 @@ fn first_write_error_survives_closure_error_through_every_transaction_entry() {
     assert_eq!(
         results,
         std::array::from_fn(|_| Err(MerosError::NotFound(missing)))
+    );
+    // Each attempt issued a scope id. Only the writes were undone.
+    assert_eq!(
+        store
+            .create_scope([], Provenance::Declared)
+            .unwrap()
+            .object_id()
+            .as_raw(),
+        4
     );
 }
 

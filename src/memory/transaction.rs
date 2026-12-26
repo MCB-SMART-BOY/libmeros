@@ -622,20 +622,7 @@ impl Store {
         &mut self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<R, MerosError>,
     ) -> Result<R, MerosError> {
-        let mut txn = Transaction::new(self);
-        match f(&mut txn) {
-            Ok(value) => txn.commit().map(|()| value),
-            Err(error) => {
-                // Auto-rollback on Err. A step's own earlier failure takes
-                // precedence over whatever the closure chose to return: the
-                // first error is the transaction's verdict.
-                let reported = txn.aborted.take().unwrap_or(error);
-                txn.restore();
-                // Settled: Drop must not roll back a second time.
-                txn.committed = true;
-                Err(reported)
-            }
-        }
+        crate::transaction::TransactionalStore::transaction(self, f)
     }
 
     /// Statement-style transaction handle for explicit lifecycle control —

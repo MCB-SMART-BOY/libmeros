@@ -81,7 +81,8 @@ pub trait TransactionalStore: StoreWrite + StoreTransaction {
     /// Begin a transaction and return its handle.
     fn begin(&mut self) -> Self::Tx<'_>;
 
-    /// Execute a closure transaction: commit on Ok, rollback on Err.
+    /// Commit on success and roll back on error. The first failed mutation
+    /// takes precedence over any later error returned by the closure.
     fn transaction<R>(
         &mut self,
         body: impl FnOnce(&mut Self::Tx<'_>) -> Result<R, MerosError>,
@@ -93,8 +94,10 @@ pub trait TransactionalStore: StoreWrite + StoreTransaction {
                 Ok(value)
             }
             Err(error) => {
+                // Capture the verdict before a backend resets its journal.
+                let first = tx.check_write().err().unwrap_or(error);
                 tx.rollback();
-                Err(error)
+                Err(first)
             }
         }
     }

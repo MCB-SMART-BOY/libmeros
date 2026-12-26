@@ -347,14 +347,6 @@ impl TransactionalStore for Store {
     fn begin(&mut self) -> Self::Tx<'_> {
         Store::begin_transaction(self)
     }
-
-    fn transaction<R>(
-        &mut self,
-        body: impl FnOnce(&mut Self::Tx<'_>) -> Result<R, MerosError>,
-    ) -> Result<R, MerosError> {
-        // The memory backend preserves the first failed write over a later closure error.
-        Store::transaction(self, body)
-    }
 }
 
 impl CodecState for Store {

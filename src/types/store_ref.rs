@@ -24,6 +24,11 @@ impl StoreId {
     }
 }
 
+#[allow(unknown_lints, reason = "The following lint was added in Clippy 1.101")]
+#[expect(
+    clippy::try_from_instead_of_from_str,
+    reason = "Keep the existing TryFrom API for byte-exact namespace conversion"
+)]
 impl TryFrom<&str> for StoreId {
     type Error = CodecError;
 

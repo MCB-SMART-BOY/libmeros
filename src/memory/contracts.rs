@@ -61,6 +61,10 @@ impl crate::schema::SchemaRead for Store {
 }
 
 impl crate::scope::ScopeRead for Store {
+    fn contains_member(&self, scope: ObjectId, member: ObjectId) -> Result<bool, MerosError> {
+        // Use the explicit set or sorted dynamic resolution without copying it.
+        Store::contains_member(self, scope, member)
+    }
     fn scope_members(&self, scope: ObjectId) -> Result<Vec<ObjectId>, MerosError> {
         Store::members(self, scope).map(|iter| iter.collect())
     }
@@ -149,6 +153,9 @@ impl crate::schema::SchemaRead for Transaction<'_> {
 }
 
 impl crate::scope::ScopeRead for Transaction<'_> {
+    fn contains_member(&self, scope: ObjectId, member: ObjectId) -> Result<bool, MerosError> {
+        self.deref().contains_member(scope, member)
+    }
     fn scope_members(&self, scope: ObjectId) -> Result<Vec<ObjectId>, MerosError> {
         <Store as crate::scope::ScopeRead>::scope_members(Deref::deref(self), scope)
     }

@@ -318,6 +318,9 @@ impl<S: crate::schema::SchemaRead, C> crate::schema::SchemaRead for BoundStore<S
 }
 
 impl<S: crate::scope::ScopeRead, C> crate::scope::ScopeRead for BoundStore<S, C> {
+    fn contains_member(&self, scope: ObjectId, member: ObjectId) -> Result<bool, MerosError> {
+        self.store.contains_member(scope, member)
+    }
     fn scope_members(&self, scope: ObjectId) -> Result<Vec<ObjectId>, MerosError> {
         self.store.scope_members(scope)
     }

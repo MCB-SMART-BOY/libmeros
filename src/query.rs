@@ -92,6 +92,9 @@ impl<S: StoreRead + ?Sized> crate::schema::SchemaRead for StoreSnapshot<'_, S> {
 }
 
 impl<S: StoreRead + ?Sized> crate::scope::ScopeRead for StoreSnapshot<'_, S> {
+    fn contains_member(&self, scope: ObjectId, member: ObjectId) -> Result<bool, MerosError> {
+        self.store.contains_member(scope, member)
+    }
     fn scope_members(&self, scope: ObjectId) -> Result<Vec<ObjectId>, MerosError> {
         self.store.scope_members(scope)
     }

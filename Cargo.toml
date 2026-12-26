@@ -1,6 +1,6 @@
 [package]
 name = "libmeros"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "In-memory relational computing with named roles, relation identity, sets and transactions for no_std + alloc"
 license = "MIT OR Apache-2.0"

@@ -928,3 +928,84 @@ fn invalid_lineage_aborts_the_whole_plan() -> Result<(), MerosError> {
     assert_eq!(store.derive()?, 3);
     Ok(())
 }
+
+#[test]
+fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), MerosError> {
+    use libmeros::composition::{DerivationInput::*, *};
+
+    struct Engine<'a>(&'a [DerivationProduct]);
+    impl CapabilityProvider for Engine<'_> {
+        fn capability() -> Capability {
+            TransitiveDeriver::capability()
+        }
+    }
+    impl Deriver for Engine<'_> {
+        fn plan<R: DerivationRead + ?Sized>(&self, _: &R) -> Result<DerivationPlan, MerosError> {
+            DerivationPlan::try_new(self.0.to_vec())
+        }
+    }
+
+    let mut store = base_store();
+    annotated_schema(&mut store);
+    let [a, b, c, d] = [1, 2, 3, 4].map(|v| node(&mut store, v));
+    let ab = Existing(edge(&mut store, a, b));
+    let bc = Existing(edge(&mut store, b, c));
+    let cd = Existing(edge(&mut store, c, d));
+    let parallel = edge(&mut store, a, b);
+    let next = ObjectId::from_raw(parallel.as_raw() + 1).unwrap();
+    let before = store.revision();
+    let product = |endpoints, inputs| DerivationProduct {
+        schema_key: SCHEMA.into(),
+        rule: annotation(),
+        endpoints,
+        inputs,
+    };
+    // Different order and proof from the built-in FIFO planner.
+    let bd = product([b, d], [bc, cd]);
+    let ac = product([a, c], [ab, bc]);
+    let ad = product([a, d], [ab, Planned(0)]);
+    let good = [bd.clone(), ac.clone(), ad.clone()];
+    let run = |store, products: &[DerivationProduct]| {
+        let mut core = MerosCore::builder()
+            .derivation(Engine(products))
+            .store(store)
+            .query(IndexedQuery)
+            .codec(CsrCodec)
+            .build()
+            .unwrap();
+        (core.derive(), core.into_parts().0)
+    };
+    let mut extra = good.to_vec();
+    extra.push(ac.clone());
+    for bad in [
+        vec![],
+        vec![bd.clone(), ac.clone()],
+        extra,
+        vec![
+            bd.clone(),
+            ac.clone(),
+            product([a, d], [ab, Existing(next)]),
+        ],
+        vec![bd.clone(), product([a, c], [bc, ab]), ad.clone()],
+        vec![bd, product([a, c], [Existing(parallel), bc]), ad],
+    ] {
+        let (result, unchanged) = run(store, &bad);
+        assert_eq!(result, Err(MerosError::InvalidDerivationPlan));
+        store = unchanged;
+        assert_eq!(store.revision(), before);
+        assert_eq!(store.relations_of(SCHEMA)?.count(), 4);
+    }
+    let (result, closed) = run(store, &good);
+    assert_eq!(result, Ok(3));
+    assert_eq!(closed.revision().as_u64(), before.as_u64() + 1);
+    assert_eq!(
+        closed.find_equivalent(SCHEMA, &[(SRC, b), (DST, d)])?,
+        Some(next)
+    );
+    let (repeated, closed) = run(closed, &good);
+    assert_eq!(repeated, Err(MerosError::InvalidDerivationPlan));
+    let (empty, closed) = run(closed, &[]);
+    assert_eq!(empty, Ok(0));
+    assert_eq!(closed.revision().as_u64(), before.as_u64() + 1);
+    Ok(())
+}

@@ -104,7 +104,7 @@ pub enum MerosError {
     EmptySchema(String),
     /// A registration key or role name is empty.
     EmptyKey(&'static str),
-    /// A product references invalid triggers or does not follow from its inputs.
+    /// Invalid derivation inputs or a plan that fails the requested closure contract.
     InvalidDerivationPlan,
     /// A checked reservation failed before the write was applied. The purpose
     /// of the allocation can be recorded and replayed without allocating.
@@ -223,9 +223,7 @@ impl fmt::Display for MerosError {
                 write!(f, "schema '{key}' declares no roles")
             }
             Self::EmptyKey(what) => write!(f, "{what} must not be empty"),
-            Self::InvalidDerivationPlan => {
-                f.write_str("derivation plan contains invalid trigger inputs")
-            }
+            Self::InvalidDerivationPlan => f.write_str("invalid derivation plan or trigger inputs"),
             Self::AllocationFailed(purpose) => write!(f, "allocation failed for {purpose}"),
         }
     }

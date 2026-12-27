@@ -1,6 +1,10 @@
 //! Derivation contracts, plans and Lineage records shared by derivation engines and stores.
 
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
 
 use crate::schema::{AlgebraicAnnotation, SchemaDef};
 use crate::types::{MerosError, ObjectId, Revision, SchemaId};
@@ -50,6 +54,13 @@ pub trait DerivationRead {
         &self,
         id: ObjectId,
     ) -> Result<impl Iterator<Item = (&str, ObjectId)> + '_, MerosError>;
+}
+
+pub(crate) fn sorted_schemas<R: DerivationRead + ?Sized>(store: &R) -> Vec<String> {
+    let mut names = store.derivation_schema_names();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// Explicit derivation engine contract. See [`crate::composition::TransitiveDeriver`].
@@ -117,6 +128,69 @@ impl DerivationPlan {
             }
         }
         Ok(Self { products })
+    }
+
+    // B is the set of eligible stored pairs. F (rows) adds the proposed
+    // products. A single plan cannot establish cross-run determinism.
+    pub(crate) fn validate_closure<R: DerivationRead + ?Sized>(
+        &self,
+        store: &R,
+    ) -> Result<(), MerosError> {
+        use MerosError::InvalidDerivationPlan;
+        let mut pending = self.products.iter().peekable();
+        for key in sorted_schemas(store) {
+            let schema = store
+                .derivation_schema(&key)
+                .ok_or_else(|| MerosError::SchemaNotFound(key.clone()))?;
+            let Some(rule) = schema.algebra() else {
+                continue;
+            };
+            let mut existing = BTreeMap::new();
+            let mut rows = BTreeMap::<_, BTreeSet<_>>::new();
+            let mut ids = store.derivation_relations_of(&key)?;
+            ids.sort_unstable();
+            for id in ids {
+                if let Some(pair @ [a, b]) = endpoints(store.derivation_bindings_of(id)?, rule)
+                    && rows.entry(a).or_default().insert(b)
+                {
+                    // The first instance represents a parallel fact for triggering.
+                    existing.insert(id, pair);
+                }
+            }
+
+            // try_new ensures each Planned reference is earlier and in this schema.
+            let resolve = |input| match input {
+                DerivationInput::Existing(id) => existing.get(&id).copied(),
+                DerivationInput::Planned(i) => Some(self.products[i].endpoints),
+            };
+            while let Some(p) = pending.next_if(|p| p.schema_key.as_str() == key) {
+                let [Some([a, b]), Some([c, d])] = p.inputs.map(resolve) else {
+                    return Err(InvalidDerivationPlan);
+                };
+                if &p.rule != rule
+                    || b != c
+                    || p.endpoints != [a, d]
+                    || !rows.entry(a).or_default().insert(d)
+                {
+                    return Err(InvalidDerivationPlan);
+                }
+            }
+
+            // Ordered witnesses prove F ⊆ B⁺. For each a → b in B require
+            // F(b) ⊆ F(a). Since B ⊆ F, induction on path length gives B⁺ ⊆ F.
+            for &[a, b] in existing.values() {
+                if let Some(row) = rows.get(&b)
+                    && !row.is_subset(&rows[&a])
+                {
+                    return Err(InvalidDerivationPlan);
+                }
+            }
+        }
+        // Unknown, unannotated or out-of-order schema.
+        if pending.next().is_some() {
+            return Err(InvalidDerivationPlan);
+        }
+        Ok(())
     }
 
     /// Products in application order.

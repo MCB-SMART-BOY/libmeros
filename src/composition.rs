@@ -218,6 +218,7 @@ pub struct MerosCore<S = Store, Q = IndexedQuery, D = TransitiveDeriver, C = Csr
     store: S,
     query: Q,
     derivation: D,
+    verify_derivation: bool,
     codec: C,
 }
 
@@ -230,6 +231,7 @@ pub struct MerosCoreBuilder<S, Q, D, C> {
     store: S,
     query: Q,
     derivation: D,
+    verify_derivation: bool,
     codec: C,
 }
 
@@ -240,6 +242,7 @@ impl MerosCore<Store, IndexedQuery, TransitiveDeriver, CsrCodec> {
             store: Store::new(),
             query: IndexedQuery,
             derivation: TransitiveDeriver,
+            verify_derivation: false,
             codec: CsrCodec,
         }
     }
@@ -251,6 +254,7 @@ impl Default for MerosCore<Store, IndexedQuery, TransitiveDeriver, CsrCodec> {
             store: Store::new(),
             query: IndexedQuery,
             derivation: TransitiveDeriver,
+            verify_derivation: false,
             codec: CsrCodec,
         }
     }
@@ -263,6 +267,7 @@ impl<S, Q, D, C> MerosCoreBuilder<S, Q, D, C> {
             store,
             query: self.query,
             derivation: self.derivation,
+            verify_derivation: self.verify_derivation,
             codec: self.codec,
         }
     }
@@ -272,15 +277,19 @@ impl<S, Q, D, C> MerosCoreBuilder<S, Q, D, C> {
             store: self.store,
             query,
             derivation: self.derivation,
+            verify_derivation: self.verify_derivation,
             codec: self.codec,
         }
     }
-    /// Replace the Derivation engine component.
+    /// Replace the derivation engine. Every explicit selection, including
+    /// `TransitiveDeriver`, opts into plan verification by [`MerosCore::derive`].
+    /// Leave this unset to use the built-in planner without a second pass.
     pub fn derivation<D2>(self, derivation: D2) -> MerosCoreBuilder<S, Q, D2, C> {
         MerosCoreBuilder {
             store: self.store,
             query: self.query,
             derivation,
+            verify_derivation: true,
             codec: self.codec,
         }
     }
@@ -290,6 +299,7 @@ impl<S, Q, D, C> MerosCoreBuilder<S, Q, D, C> {
             store: self.store,
             query: self.query,
             derivation: self.derivation,
+            verify_derivation: self.verify_derivation,
             codec,
         }
     }
@@ -352,6 +362,7 @@ impl<S, Q, D, C> MerosCoreBuilder<S, Q, D, C> {
             store: self.store,
             query: self.query,
             derivation: self.derivation,
+            verify_derivation: self.verify_derivation,
             codec: self.codec,
         })
     }
@@ -396,13 +407,22 @@ impl<S, Q, D, C> MerosCore<S, Q, D, C> {
     {
         StoreSnapshot::new(&self.store)
     }
-    /// Run the selected derivation engine over the store.
+    /// Close all annotated schemas in one transaction. Before issuing IDs,
+    /// check plans from explicitly selected engines (even empty plans) for
+    /// ordered witnesses, new products and full positive closure. Parallel
+    /// instances trigger through the earliest live ID. Candidate order
+    /// within a schema may differ from the built-in engine.
+    ///
+    /// For partial batches use [`apply_derivation_plan`] directly.
     pub fn derive(&mut self) -> Result<usize, MerosError>
     where
         S: StoreWrite + TransactionalStore,
         D: Deriver,
     {
         let plan = self.derivation.plan(&self.store)?;
+        if self.verify_derivation {
+            plan.validate_closure(&self.store)?;
+        }
         if plan.is_empty() {
             return Ok(0);
         }

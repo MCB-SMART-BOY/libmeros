@@ -15,6 +15,7 @@ use alloc::{
 
 use crate::derivation::{
     DerivationInput, DerivationPlan, DerivationProduct, DerivationRead, Deriver, endpoints,
+    sorted_schemas,
 };
 use crate::schema::AlgebraicAnnotation;
 use crate::store::{StoreRead, StoreWrite};
@@ -113,11 +114,8 @@ fn plan_schema<R: DerivationRead + ?Sized>(
 
 impl Deriver for TransitiveDeriver {
     fn plan<R: DerivationRead + ?Sized>(&self, store: &R) -> Result<DerivationPlan, MerosError> {
-        let mut names = store.derivation_schema_names();
-        names.sort_unstable();
-        names.dedup();
         let mut products = Vec::new();
-        for key in names {
+        for key in sorted_schemas(store) {
             let schema = store
                 .derivation_schema(&key)
                 .ok_or_else(|| MerosError::SchemaNotFound(key.clone()))?;

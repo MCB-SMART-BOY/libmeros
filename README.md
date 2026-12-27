@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 日常开发 | `cargo xtask quick` 检查所有目标的常规依赖和构建依赖仍为空，检查格式、Clippy，运行默认及全部特性测试和三个示例 |
 | 关系反查、重复引用及事务重试 | `cargo xtask smoke` 只运行三个示例 |
 | 快照和事务回放 | `cargo xtask replay` 覆盖跨进程恢复、身份与计数器校验、读视图、显式和动态集合、关系索引及回滚 |
-| 长序列回归 | `cargo xtask stress` 用 release 配置单独跑默认忽略的 [10,000 步差分测试](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/tests/state_machine.rs)，每步核对查询和索引 |
+| 长序列回归 | `cargo xtask stress` 用 release 配置单独跑默认忽略的 `ten_thousand_transactions`，回放 10,000 笔事务，在每笔事务内和结束后核对查询与索引 |
 | 裸机库构建 | `cargo xtask portable` 分别编译默认配置和 `fallible-writes`，不在硬件上运行 |
 | 本地复跑 CI | `cargo xtask ci` 顺序运行 quick、stress、portable 和 Cargo 打包校验 |
 | 发布预演 | `cargo xtask release-check` 复用 quick、stress 和 portable，通过 crates.io 试发布打包、解包并验证一次，不上传 |

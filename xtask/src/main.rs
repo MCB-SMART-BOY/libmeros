@@ -5,7 +5,7 @@ const USAGE: &str = "cargo xtask <quick|smoke|replay|stress|portable|ci|release-
   quick          format, lint and test both host configurations, then run examples
   smoke          run backlinks, review and transaction
   replay         check cross-process CSR recovery, snapshots and rollback
-  stress         run the 10,000-step differential test in release mode
+  stress         run the differential test over 10,000 transactions in release mode
   portable       build default and fallible writes for riscv64gc-unknown-none-elf
   ci             quick + stress + portable + verify the package
   release-check  quick + stress + portable + verified crates.io dry run (no upload)";

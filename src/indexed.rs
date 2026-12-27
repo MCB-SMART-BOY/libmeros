@@ -27,17 +27,7 @@ impl<S: StoreRead + ?Sized> QueryEngine<S> for IndexedQuery {
         schema_key: &str,
         object: ObjectId,
     ) -> Result<Vec<ObjectId>, MerosError> {
-        let Some(schema) = store.schema(schema_key) else {
-            return Err(MerosError::SchemaNotFound(schema_key.to_owned()));
-        };
-        if !store.exists(object) {
-            return Err(MerosError::NotFound(object));
-        }
-        let mut out = BTreeSet::new();
-        for role in schema.roles() {
-            out.extend(store.involving_role(schema_key, role.name(), object)?);
-        }
-        Ok(out.into_iter().collect())
+        self.involving_any(store, schema_key, &[object])
     }
 
     fn involving_role(
@@ -68,10 +58,16 @@ impl<S: StoreRead + ?Sized> QueryEngine<S> for IndexedQuery {
         schema_key: &str,
         objects: &[ObjectId],
     ) -> Result<Vec<ObjectId>, MerosError> {
+        let Some(schema) = store.schema(schema_key) else {
+            return Err(MerosError::SchemaNotFound(schema_key.to_owned()));
+        };
         let mut out = BTreeSet::new();
         for &object in objects {
-            for id in self.involving(store, schema_key, object)? {
-                out.insert(id);
+            if !store.exists(object) {
+                return Err(MerosError::NotFound(object));
+            }
+            for role in schema.roles() {
+                out.extend(store.involving_role(schema_key, role.name(), object)?);
             }
         }
         Ok(out.into_iter().collect())

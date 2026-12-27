@@ -190,3 +190,16 @@ fn malformed_citations_leave_the_store_unchanged() -> Result<(), MerosError> {
     assert_eq!(db.relations_of("cites")?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn empty_involvement_still_requires_a_registered_schema() -> Result<(), MerosError> {
+    use libmeros::composition::{IndexedQuery, QueryEngine};
+
+    let db = notes()?;
+    assert_eq!(
+        IndexedQuery.involving_any(&db, "unknown", &[]),
+        Err(MerosError::SchemaNotFound("unknown".into()))
+    );
+    assert!(IndexedQuery.involving_any(&db, "cites", &[])?.is_empty());
+    Ok(())
+}

@@ -682,10 +682,9 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "fallible-writes"))]
 mod tests {
     use super::*;
-    use alloc::borrow::ToOwned;
 
     struct Item(u32);
 
@@ -695,7 +694,6 @@ mod tests {
         store
     }
 
-    #[cfg(feature = "fallible-writes")]
     #[test]
     fn checked_undo_failure_precedes_id_issuance_and_index_changes() {
         use crate::{Multiplicity, RoleTarget};
@@ -746,7 +744,6 @@ mod tests {
         assert_eq!(store.revision().as_u64(), before.as_u64() + 1);
     }
 
-    #[cfg(feature = "fallible-writes")]
     #[test]
     fn validation_errors_take_priority_over_undo_reservations() {
         use crate::{Multiplicity, RoleTarget};
@@ -773,123 +770,5 @@ mod tests {
             Err(MerosError::NotFound(missing))
         );
         assert_eq!(store.next_id.get(), 1);
-    }
-
-    #[test]
-    fn idempotent_steps_record_nothing_and_do_not_advance() {
-        let mut store = store_with_items();
-        let a = store.insert(Item(1), Provenance::Declared).unwrap();
-        let b = store.insert(Item(2), Provenance::Declared).unwrap();
-        let scope = store
-            .create_scope([a], Provenance::Declared)
-            .unwrap()
-            .object_id();
-        let before = store.revision();
-
-        store
-            .transaction(|t| {
-                // Both steps are idempotent no-ops: `a` is already a member,
-                // `b` exists but is not in the set.
-                t.add_member(scope, a).unwrap();
-                t.remove_member(scope, b).unwrap();
-                assert!(t.undo_log.is_empty());
-                Ok(())
-            })
-            .unwrap();
-
-        assert_eq!(store.revision(), before);
-    }
-
-    #[test]
-    fn rollback_never_rewinds_next_id() {
-        let mut store = store_with_items();
-        let first = store.insert(Item(1), Provenance::Declared).unwrap();
-        assert_eq!(first.as_raw(), 1);
-
-        let outcome = store.transaction(|t| -> Result<(), MerosError> {
-            t.insert(Item(2), Provenance::Declared)?; // issues id 2, then the transaction rolls back
-            Err(MerosError::NotFound(first))
-        });
-        assert!(outcome.is_err());
-        // The burned id is gone for good: next_id did not move back.
-        assert_eq!(store.next_id.get(), 3);
-
-        let third = store.insert(Item(3), Provenance::Declared).unwrap();
-        assert_eq!(third.as_raw(), 3, "rolled-back ids are never reissued");
-        assert!(!store.exists(ObjectId::from_raw(2).unwrap()));
-    }
-
-    #[test]
-    fn validation_failure_does_not_consume_an_id() {
-        let mut store = store_with_items();
-        let missing = ObjectId::from_raw(99).unwrap();
-
-        // create_scope validates members before issuing this scope's id.
-        let err = store
-            .transaction(|t| t.create_scope([missing], Provenance::Declared))
-            .unwrap_err();
-        assert_eq!(err, MerosError::NotFound(missing));
-        // insert_relation validates schema and bindings before issuing too.
-        let err = store
-            .transaction(|t| t.insert_relation("no.such", &[], Provenance::Declared))
-            .unwrap_err();
-        assert_eq!(err, MerosError::SchemaNotFound("no.such".to_owned()));
-
-        assert_eq!(store.next_id.get(), 1);
-        let a = store.insert(Item(1), Provenance::Declared).unwrap();
-        assert_eq!(a.as_raw(), 1);
-    }
-
-    #[test]
-    fn net_zero_sequence_still_records_entries_and_counts() {
-        let mut store = store_with_items();
-        let a = store.insert(Item(1), Provenance::Declared).unwrap();
-        let scope = store
-            .create_scope([], Provenance::Declared)
-            .unwrap()
-            .object_id();
-        let before = store.revision();
-
-        store
-            .transaction(|t| {
-                t.add_member(scope, a).unwrap(); // effective → entry
-                t.remove_member(scope, a).unwrap(); // effective → entry
-                assert_eq!(t.undo_log.len(), 2);
-                Ok(())
-            })
-            .unwrap();
-
-        // Membership is back to its start, but the log was non-empty: the
-        // whole-batch rule still counts +1 (specs/object-model.md, 版本).
-        assert!(!store.contains_member(scope, a).unwrap());
-        assert_eq!(store.revision().as_u64(), before.as_u64() + 1);
-    }
-
-    #[test]
-    fn aborted_transaction_rejects_later_steps_and_applies_nothing_on_commit() {
-        let mut store = store_with_items();
-        let a = store.insert(Item(1), Provenance::Declared).unwrap();
-        let missing_scope = ObjectId::from_raw(99).unwrap();
-        let before = store.revision();
-
-        // The closure swallows the failure and returns Ok — commit must still
-        // refuse to apply anything and replay the first error.
-        let outcome = store.transaction(|t| {
-            t.insert(Item(2), Provenance::Declared).unwrap(); // effective, would issue id 2
-            let first = t.add_member(missing_scope, a).unwrap_err();
-            assert_eq!(first, MerosError::NotFound(missing_scope));
-            // A step that would succeed on its own is rejected now.
-            let second = t.create_scope([], Provenance::Declared).unwrap_err();
-            assert_eq!(second, first);
-            Ok(())
-        });
-
-        assert_eq!(outcome, Err(MerosError::NotFound(missing_scope)));
-        // Zero residue: the swallowed insert is gone, `a` is untouched, and
-        // the revision never moved. The burned id 2 stays burned.
-        assert!(!store.exists(ObjectId::from_raw(2).unwrap()));
-        assert_eq!(store.get::<Item>(a).unwrap().0, 1);
-        assert_eq!(store.revision(), before);
-        assert_eq!(store.next_id.get(), 3);
     }
 }

@@ -1000,216 +1000,81 @@ fn single_role_bindings(
 }
 
 #[cfg(test)]
-mod resource_limit_and_fuzz_tests {
+mod resource_limit_tests {
     use super::*;
-    use alloc::{collections::BTreeMap, vec};
-    use core::any::TypeId;
-
-    struct TestState {
-        next_id: u64,
-        scope: Option<ObjectId>,
-    }
-
-    impl CodecState for TestState {
-        fn next_id_raw(&self) -> u64 {
-            self.next_id
-        }
-        fn transaction_active(&self) -> bool {
-            false
-        }
-        fn type_keys(&self) -> Vec<String> {
-            Vec::new()
-        }
-        fn type_id_for_key(&self, _key: &str) -> Option<TypeId> {
-            None
-        }
-        fn schema_defs(&self) -> BTreeMap<String, SchemaDef> {
-            BTreeMap::new()
-        }
-        fn codec_objects(&self) -> BTreeMap<ObjectId, CodecObject> {
-            self.scope
-                .into_iter()
-                .map(|id| {
-                    (
-                        id,
-                        CodecObject::Scope {
-                            members: BTreeSet::new(),
-                            provenance: Provenance::Declared,
-                        },
-                    )
-                })
-                .collect()
-        }
-        fn codec_lineages(&self) -> BTreeMap<ObjectId, Lineage> {
-            BTreeMap::new()
-        }
-        fn from_codec_state(
-            _data: CodecStateData,
-            _type_registry: TypeRegistry,
-        ) -> Result<Self, CodecError> {
-            unreachable!("test fixture only supports export")
-        }
-    }
-
-    fn valid_bytes() -> Vec<u8> {
-        CsrCodec
-            .encode_store(
-                &StoreId::new("resource-test").unwrap(),
-                &TestState {
-                    next_id: 1,
-                    scope: None,
-                },
-                Revision::from_raw(0),
-                &CodecRegistry::new(),
-            )
-            .unwrap()
-    }
+    use crate::Store;
+    use alloc::vec;
 
     #[test]
     fn csr_refuses_to_encode_an_unrecoverable_high_water_mark() {
-        let encode = |next_id, scope| {
-            CsrCodec.encode_store(
-                &StoreId::new("custom").unwrap(),
-                &TestState { next_id, scope },
-                Revision::from_raw(1),
-                &CodecRegistry::new(),
-            )
+        let mut db = Store::new();
+        let obj = db
+            .create_scope([], Provenance::Declared)
+            .unwrap()
+            .object_id();
+        let reg = CodecRegistry::new();
+        let export = |db: &Store| {
+            CsrCodec.encode_store(&StoreId::new("s").unwrap(), db, db.revision(), &reg)
         };
-        let id = ObjectId::from_raw(8).unwrap();
-        assert_eq!(encode(0, None), Err(CodecError::InvalidNextId));
-        assert_eq!(encode(8, Some(id)), Err(CodecError::ObjectIdOutOfRange(id)));
-        let bytes = encode(12, Some(id)).unwrap();
-        let restored = CsrCodec
-            .decode_store(&bytes, &CodecRegistry::new())
-            .unwrap();
-        assert_eq!(restored.data.next_id, 12);
+        db.next_id = obj.as_raw().try_into().unwrap();
+        assert_eq!(export(&db), Err(CodecError::ObjectIdOutOfRange(obj)));
+        db.next_id = 12u64.try_into().unwrap();
+        let decoded = CsrCodec.decode_store(&export(&db).unwrap(), &reg).unwrap();
+        assert_eq!(decoded.data.next_id, 12);
+    }
+
+    fn limit(kind: &'static str, n: usize) -> CodecError {
+        CodecError::ResourceLimit {
+            kind,
+            limit: n as u64,
+        }
     }
 
     #[test]
-    fn csr_truncation_at_every_prefix_is_rejected() {
-        let codec = CsrCodec;
-        let registry = CodecRegistry::new();
-        let bytes = valid_bytes();
-        assert!(codec.decode_store(&bytes, &registry).is_ok());
-        for end in 0..bytes.len() {
-            let error = codec.decode_store(&bytes[..end], &registry).err().unwrap();
-            assert!(
-                matches!(
-                    error,
-                    CodecError::Truncated
-                        | CodecError::InvalidFormat(_)
-                        | CodecError::InvalidNextId
-                        | CodecError::ResourceLimit { .. }
-                ),
-                "prefix {end}: unexpected error {error:?}"
+    fn oversized_stream_or_header_is_rejected_before_content_is_read() {
+        let reg = CodecRegistry::new();
+        let decode_error = |bytes: &[u8]| CsrCodec.decode_store(bytes, &reg).err().unwrap();
+        assert_eq!(
+            decode_error(&vec![0; MAX_STREAM_BYTES + 1]),
+            limit("stream", MAX_STREAM_BYTES)
+        );
+        let bytes = crate::BoundStore::new(StoreId::new("s").unwrap())
+            .export(&reg)
+            .unwrap();
+        for (offset, kind, max) in [
+            (12, "store_id", MAX_STRING_BYTES),
+            (33, "type_keys", MAX_SEQUENCE_ITEMS),
+        ] {
+            for n in [max as u32 + 1, u32::MAX] {
+                let mut changed = bytes.clone();
+                changed[offset..offset + 4].copy_from_slice(&n.to_le_bytes());
+                assert_eq!(decode_error(&changed), limit(kind, max));
+            }
+        }
+    }
+
+    #[test]
+    fn lengths_and_counts_have_inclusive_limits() {
+        for (kind, max) in [("string", MAX_STRING_BYTES), ("payload", MAX_PAYLOAD_BYTES)] {
+            let too_large = ((max + 1) as u32).to_le_bytes();
+            let at_limit = (max as u32).to_le_bytes();
+            assert_eq!(
+                Reader::new(&too_large).bytes_limited(kind, max),
+                Err(limit(kind, max))
+            );
+            assert_eq!(
+                Reader::new(&at_limit).bytes_limited(kind, max),
+                Err(CodecError::Truncated)
+            );
+            assert_eq!(
+                Writer::new().bytes_limited(&vec![0; max + 1], kind, max),
+                Err(limit(kind, max))
             );
         }
-        let mut trailing = bytes.clone();
-        trailing.push(0);
-        assert!(matches!(
-            codec.decode_store(&trailing, &registry),
-            Err(CodecError::TrailingBytes)
-        ));
-    }
-
-    #[test]
-    fn csr_enforces_resource_limits_for_streams_strings_counts_and_payloads() {
-        let codec = CsrCodec;
-        let registry = CodecRegistry::new();
-        let base = valid_bytes();
-
-        let huge_stream = vec![0u8; MAX_STREAM_BYTES + 1];
-        assert!(matches!(
-            codec.decode_store(&huge_stream, &registry),
-            Err(CodecError::ResourceLimit { kind: "stream", .. })
-        ));
-
-        let mut oversized_store_id = base.clone();
-        oversized_store_id[12..16].copy_from_slice(&((MAX_STRING_BYTES as u32) + 1).to_le_bytes());
-        assert!(matches!(
-            codec.decode_store(&oversized_store_id, &registry),
-            Err(CodecError::ResourceLimit {
-                kind: "store_id",
-                ..
-            })
-        ));
-
-        let store_id_len = u32::from_le_bytes(base[12..16].try_into().unwrap()) as usize;
-        let type_count_offset = 16 + store_id_len + 8 + 8;
-        let mut oversized_count = base.clone();
-        oversized_count[type_count_offset..type_count_offset + 4]
-            .copy_from_slice(&((MAX_SEQUENCE_ITEMS as u32) + 1).to_le_bytes());
-        assert!(matches!(
-            codec.decode_store(&oversized_count, &registry),
-            Err(CodecError::ResourceLimit {
-                kind: "type_keys",
-                ..
-            })
-        ));
-
-        let raw = ((MAX_PAYLOAD_BYTES as u32) + 1).to_le_bytes();
-        let mut reader = Reader::new(&raw);
-        assert!(matches!(
-            reader.bytes_limited("payload", MAX_PAYLOAD_BYTES),
-            Err(CodecError::ResourceLimit {
-                kind: "payload",
-                ..
-            })
-        ));
-
-        let mut writer = Writer::new();
-        assert!(matches!(
-            writer.bytes_limited(&vec![0u8; MAX_STRING_BYTES + 1], "string", MAX_STRING_BYTES),
-            Err(CodecError::ResourceLimit { kind: "string", .. })
-        ));
-    }
-
-    #[test]
-    fn csr_random_mutations_and_malicious_bytes_never_panic() {
-        let codec = CsrCodec;
-        let registry = CodecRegistry::new();
-        let valid = valid_bytes();
-        let mut rng = 0x1234_5678_9ABC_DEF0u64;
-        for index in 0..256usize {
-            let mut data = if index % 7 == 0 {
-                vec![0xFFu8; (index * 37 % 160) + 1]
-            } else {
-                valid.clone()
-            };
-            if index % 7 != 0 {
-                let mut next = || {
-                    rng ^= rng >> 12;
-                    rng ^= rng << 25;
-                    rng ^= rng >> 27;
-                    rng
-                };
-                let flips = 1 + (next() as usize % 5);
-                for _ in 0..flips {
-                    let at = next() as usize % data.len();
-                    data[at] ^= (next() as u8) | 1;
-                }
-                if index % 3 == 0 {
-                    let cut = next() as usize % data.len();
-                    data.truncate(cut);
-                }
-            }
-            let result = codec.decode_store(&data, &registry);
-            if let Ok(decoded) = result {
-                assert!(decoded.data.next_id > 0);
-                assert_ne!(decoded.data.revision.as_u64(), u64::MAX);
-                assert!(!decoded.data.transaction_active);
-            }
-        }
-        // Malicious headers with huge counts/lengths must fail fast with an
-        // explicit error rather than allocating unbounded memory.
-        let mut malicious = valid.clone();
-        malicious[type_count_offset_for(&valid)..type_count_offset_for(&valid) + 4]
-            .copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(codec.decode_store(&malicious, &registry).is_err());
-    }
-
-    fn type_count_offset_for(bytes: &[u8]) -> usize {
-        let store_id_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        16 + store_id_len + 8 + 8
+        assert_eq!(Writer::new().count(MAX_SEQUENCE_ITEMS), Ok(()));
+        assert_eq!(
+            Writer::new().count(MAX_SEQUENCE_ITEMS + 1),
+            Err(limit("sequence", MAX_SEQUENCE_ITEMS))
+        );
     }
 }

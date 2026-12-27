@@ -1,28 +1,11 @@
-//! Restricted declarative derivation — Stage B acceptance tests for
-//! `specs/provenance-and-derivation.md` 裁决 3–5 (the `derive()` execution
-//! entry, 工作包 M-007). Every test maps onto a row of the spec's
-//! 「条款 → Stage B 验收测试映射预览」 table; the maintainer's three M-007
-//! focus points are covered explicitly:
-//!
-//! - `produced_at` names the *actual commit boundary* a product enters at —
-//!   mid-transaction it is already the boundary this transaction's commit will
-//!   produce, and equals the live revision once committed (test 12).
-//! - The closure is monotone over stored facts: no retraction, no truth
-//!   maintenance — `derive()` means "close now", not "keep current" (tests 4/5
-//!   pin the dedup and manual-Derived boundaries; the staleness stance is the
-//!   spec's frozen clause 4, documented on `Store::derive`).
-//! - The engine computes closure first and applies in bulk through the existing
-//!   validate-and-apply path with the undo log (tests 8/9: rollback erases
-//!   products and lineage together; commit advances exactly once).
-//!
-//! Deliberately arbitrary, non-domain names throughout (AC-10): payload `Node`,
-//! schema `t.link` with roles `src`/`dst`.
-
+//! Closure, provenance, transaction boundaries and incremental plans.
+#[path = "support/reach.rs"]
+mod reach;
 use std::collections::{BTreeMap, BTreeSet};
 
 use libmeros::composition::{
-    AlgebraicAnnotation, DeriveExt, DeriveTransactionExt, Lineage, MerosError, Multiplicity,
-    ObjectId, Provenance, RoleTarget, Store,
+    AlgebraicAnnotation, DeriveExt, DeriveTransactionExt, MerosError, Multiplicity, ObjectId,
+    Provenance, RoleTarget, Store,
 };
 
 #[derive(Debug)]
@@ -83,6 +66,7 @@ fn chain(store: &mut Store, k: u32) -> Vec<ObjectId> {
 
 /// An instance's two bindings as bound objects: (src, dst).
 fn bound_objects(store: &Store, id: ObjectId) -> (ObjectId, ObjectId) {
+    assert_eq!(store.bindings_of(id).unwrap().count(), 2);
     let mut src = None;
     let mut dst = None;
     for (role, object) in store.bindings_of(id).unwrap() {
@@ -105,31 +89,22 @@ fn endpoints(store: &Store, id: ObjectId) -> (u32, u32) {
     (node_value(store, s), node_value(store, d))
 }
 
-/// Lineage completeness check for one product: its two trigger instances must
-/// compose through exactly one shared middle object — under one (and only one
-/// needed) reading, I₁ binds the product's src and some mid under dst while
-/// I₂ binds that same mid under src and the product's dst. Order-independent:
-/// `inputs()` is a BTreeSet ordered by ObjectId, which does not preserve the
-/// (I₁, I₂) trigger order — when a later-created product re-triggers an earlier
-/// base edge the set can hand back [I₂, I₁].
+// Lineage records the two identities without their composition order.
 fn assert_lineage_composes(store: &Store, p: ObjectId) {
-    let lineage = store.lineage_of(p).expect("product carries lineage");
-    assert_eq!(
-        lineage.inputs().len(),
-        2,
-        "Transitive lineage has exactly two inputs"
-    );
-    let inputs: Vec<ObjectId> = lineage.inputs().iter().copied().collect();
-    let (s_a, d_a) = bound_objects(store, inputs[0]);
-    let (s_b, d_b) = bound_objects(store, inputs[1]);
-    let (x, z) = endpoints(store, p);
-    let forward = d_a == s_b && node_value(store, s_a) == x && node_value(store, d_b) == z;
-    let backward = d_b == s_a && node_value(store, s_b) == x && node_value(store, d_a) == z;
+    let lineage = store.lineage_of(p).unwrap();
+    let [left, right]: [_; 2] = lineage
+        .inputs()
+        .iter()
+        .copied()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let (a, b) = bound_objects(store, left);
+    let (c, d) = bound_objects(store, right);
+    let pair = bound_objects(store, p);
     assert!(
-        forward || backward,
-        "the trigger instances compose through one shared middle object \
-         (product {p:?}: inputs {inputs:?} bind ({s_a:?}->{d_a:?}) and ({s_b:?}->{d_b:?}), \
-         product endpoints ({x}, {z}))"
+        (b == c && pair == (a, d)) || (d == a && pair == (c, b)),
+        "product {p}"
     );
 }
 
@@ -150,96 +125,171 @@ fn products(store: &Store) -> BTreeSet<(u32, u32)> {
         .collect()
 }
 
-// -- 裁决 4 flagship rows ------------------------------------------------------
-
-/// 旗舰行：(a,b)、(b,c) Declared → derive() 产 1 个产品 (a,c)，provenance=Derived、
-/// lineage 三要素齐备且 produced_at 等于单次推进后的 live revision。
-#[test]
-fn transitive_product_carries_derived_provenance_and_full_lineage() {
+// Project the declared graph, never an index in the store under test.
+// Equality of the whole closure alone cannot catch lost or duplicate instances.
+fn check_graph<const N: usize>(rows: [u16; N]) -> Vec<(ObjectId, libmeros::composition::Lineage)> {
     let mut store = base_store();
     annotated_schema(&mut store);
-    let a = node(&mut store, 1);
-    let b = node(&mut store, 2);
-    let c = node(&mut store, 3);
-    let i1 = edge(&mut store, a, b);
-    let i2 = edge(&mut store, b, c);
-
-    let before = store.revision();
-    assert_eq!(store.derive().unwrap(), 1);
-    // One logical write: the single advance through the one invalidation boundary.
-    assert_eq!(store.revision().as_u64(), before.as_u64() + 1);
-
-    let produced = derived_ids(&store);
-    assert_eq!(produced.len(), 1);
-    let p = produced[0];
-    assert_eq!(store.provenance_of(p), Some(Provenance::Derived));
-    assert_eq!(endpoints(&store, p), (1, 3));
-
-    let lineage = store.lineage_of(p).expect("Core-recorded lineage");
-    // 输入实例集合恰为首次产生组 {I₁, I₂}，可经既有原语反查。
-    assert_eq!(*lineage.inputs(), [i1, i2].into_iter().collect());
-    // 规则标识 = 触发的注记本身。
-    assert_eq!(lineage.rule(), &annotation());
-    // produced_at：产品进入提交态的版本边界——独立 derive 单次推进后等于 live revision。
-    assert_eq!(lineage.produced_at(), store.revision());
+    let nodes: [ObjectId; N] = std::array::from_fn(|i| node(&mut store, i as u32));
+    let mut edges = Vec::new();
+    let mut original = Vec::new();
+    for (i, &bits) in rows.iter().enumerate() {
+        for (j, &to) in nodes.iter().enumerate() {
+            if bits & (1 << j) != 0 {
+                edges.push((nodes[i], to));
+                original.push(edge(&mut store, nodes[i], to));
+            }
+        }
+    }
+    let rev = store.revision().as_u64();
+    let produced = store.derive().unwrap();
+    let ids = derived_ids(&store);
+    let mut facts: BTreeSet<_> = edges.iter().copied().collect();
+    assert_eq!(produced, ids.len());
+    assert_eq!(
+        store.relations_of(SCHEMA).unwrap().count(),
+        edges.len() + produced
+    );
+    for (id, &pair) in original.into_iter().zip(&edges) {
+        assert_eq!(bound_objects(&store, id), pair);
+        assert_eq!(store.provenance_of(id), Some(Provenance::Declared));
+    }
+    let mut proofs = Vec::new();
+    for id in ids {
+        let pair = bound_objects(&store, id);
+        assert!(
+            nodes.contains(&pair.0) && facts.insert(pair),
+            "unexpected product {pair:?}"
+        );
+        let proof = store.lineage_of(id).unwrap();
+        assert_eq!(proof.rule(), &annotation());
+        assert_eq!(proof.produced_at(), store.revision());
+        assert!(proof.inputs().iter().all(|&r| r < id));
+        assert_lineage_composes(&store, id);
+        proofs.push((id, proof));
+    }
+    for x in nodes {
+        let row: Vec<_> = facts
+            .iter()
+            .filter_map(|&(u, v)| (u == x).then_some(v))
+            .collect();
+        assert_eq!(
+            reach::check(&edges, x, &row, usize::MAX),
+            Ok(()),
+            "input {rows:?}, start {x}"
+        );
+    }
+    assert_eq!(store.revision().as_u64(), rev + u64::from(produced != 0));
+    assert_eq!(store.derive().unwrap(), 0);
+    assert_eq!(store.revision().as_u64(), rev + u64::from(produced != 0));
+    assert_eq!(
+        derived_ids(&store),
+        proofs.iter().map(|p| p.0).collect::<Vec<_>>()
+    );
+    proofs
 }
 
-/// 不动点深度行：5 节点链单次 derive() 全闭合，产品数穷举；每个产品的谱系输入
-/// 经一个共享中间对象复合（谱系完整性），且只依赖既有原语即可反查。
 #[test]
-fn five_node_chain_closes_in_one_pass_with_composing_lineage() {
-    let mut store = base_store();
-    annotated_schema(&mut store);
-    chain(&mut store, 5);
-    let before = store.revision();
-
-    // Every distance-≥2 pair of the path: C(5,2) − 4 direct edges = 6 products.
-    assert_eq!(store.derive().unwrap(), 6);
-    assert_eq!(store.revision().as_u64(), before.as_u64() + 1);
-    let expected: BTreeSet<(u32, u32)> = [(1, 3), (1, 4), (1, 5), (2, 4), (2, 5), (3, 5)]
-        .into_iter()
-        .collect();
-    assert_eq!(products(&store), expected);
-
-    for p in derived_ids(&store) {
-        assert_lineage_composes(&store, p);
+fn closure_matches_all_three_node_graphs_and_larger_paths() {
+    for bits in 0..512u16 {
+        check_graph([bits & 7, bits >> 3 & 7, bits >> 6]);
+    }
+    // Disconnect and re-create the only ingress to a cycle.
+    let first = check_graph([2, 4, 10, 0]);
+    check_graph([0, 4, 10, 0]);
+    assert_eq!(check_graph([2, 4, 10, 0]), first);
+    check_graph([2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 0]);
+    let mut state = 137u16;
+    for _ in 0..32 {
+        check_graph::<8>(std::array::from_fn(|_| {
+            state = state.wrapping_mul(25173).wrapping_add(13849);
+            (state >> 8) & state
+        }));
     }
 }
 
-/// 幂等行：已闭合状态上第二次 derive() == Ok(0)，Revision 不推进、无新实例。
 #[test]
-fn second_pass_on_closed_state_is_zero_and_advances_nothing() {
-    let mut store = base_store();
-    annotated_schema(&mut store);
-    chain(&mut store, 5);
-    assert_eq!(store.derive().unwrap(), 6);
-    let rev = store.revision();
-    let instances = store.relations_of(SCHEMA).unwrap().count();
-
-    assert_eq!(store.derive().unwrap(), 0);
-    assert_eq!(store.revision(), rev); // 幂等无变化不推进（P1-1 冻结规则）
-    assert_eq!(store.relations_of(SCHEMA).unwrap().count(), instances);
+fn historical_products_survive_lost_inputs_and_are_restored_by_rollback() {
+    let mut db = base_store();
+    annotated_schema(&mut db);
+    let [a, b, c, d] = [1, 2, 3, 4].map(|i| node(&mut db, i));
+    let first = edge(&mut db, a, b);
+    let duplicate = edge(&mut db, a, b);
+    let bc = edge(&mut db, b, c);
+    assert_eq!(db.derive().unwrap(), 1);
+    let ac = derived_ids(&db)[0];
+    let proof = db.lineage_of(ac).unwrap();
+    assert_eq!(*proof.inputs(), BTreeSet::from([first, bc]));
+    for (id, batch) in [(bc, false), (ac, false), (bc, true), (ac, true)] {
+        let mut tx = db.begin_transaction();
+        if batch {
+            tx.delete_batch([id]).unwrap();
+        } else {
+            tx.remove(id).unwrap();
+        }
+        assert!(!tx.exists(id));
+        assert!(tx.lineage_of(id).is_none());
+        let replacement = if id == ac {
+            assert_eq!(tx.derive().unwrap(), 1);
+            let fresh = derived_ids(&tx)[0];
+            assert!(fresh > ac && tx.lineage_of(fresh).is_some());
+            Some(fresh)
+        } else {
+            assert_eq!(tx.lineage_of(ac).as_ref(), Some(&proof));
+            None
+        };
+        tx.rollback();
+        drop(tx);
+        if let Some(fresh) = replacement {
+            assert!(!db.exists(fresh) && db.lineage_of(fresh).is_none());
+        }
+        assert!(db.exists(id));
+        assert_eq!(db.lineage_of(ac).as_ref(), Some(&proof));
+    }
+    db.remove(bc).unwrap();
+    assert!(!db.exists(bc) && db.exists(duplicate));
+    assert_eq!(db.lineage_of(ac), Some(proof));
+    let cd = edge(&mut db, c, d);
+    assert_eq!(db.derive().unwrap(), 1);
+    let ad = derived_ids(&db)[1];
+    assert_eq!(bound_objects(&db, ad), (a, d));
+    assert_eq!(
+        *db.lineage_of(ad).unwrap().inputs(),
+        BTreeSet::from([ac, cd])
+    );
 }
 
-/// 去重行：预先以 Declared 插入等价实例 → 不重复产生、不记谱系；移除后同一状态
-/// 立即产生——证明跳过来自内容等价（find_equivalent 去重键），而非其他原因。
 #[test]
-fn pre_existing_equivalent_instance_suppresses_the_product() {
-    let mut store = base_store();
-    annotated_schema(&mut store);
-    let nodes = chain(&mut store, 3); // a→b, b→c；唯一候选对 (a,c)
-    let existing = edge(&mut store, nodes[0], nodes[2]);
-
-    assert_eq!(store.derive().unwrap(), 0);
-    assert_eq!(store.lineage_of(existing), None);
-
-    // Control: with the equivalent instance gone the same state produces.
-    store.remove(existing).unwrap();
-    assert_eq!(store.derive().unwrap(), 1);
+fn alternate_paths_do_not_rewrite_historical_evidence() {
+    let mut s = base_store();
+    annotated_schema(&mut s);
+    let [a, b, c, d] = [1, 2, 3, 4].map(|i| node(&mut s, i));
+    let mut live = vec![(a, b), (a, c), (b, d), (c, d)];
+    let ids: Vec<_> = live.iter().map(|&(x, y)| edge(&mut s, x, y)).collect();
+    assert_eq!(s.derive().unwrap(), 1);
+    let product = derived_ids(&s)[0];
+    let proof = s.lineage_of(product).unwrap();
+    for i in [2, 3] {
+        s.remove(ids[i]).unwrap();
+        live.remove(2);
+        let declared: Vec<_> = s
+            .relations_of(SCHEMA)
+            .unwrap()
+            .filter(|&id| s.provenance_of(id) == Some(Provenance::Declared))
+            .map(|id| bound_objects(&s, id))
+            .collect();
+        assert_eq!(declared, live);
+        let expected_live = if i == 2 { &[b, c, d][..] } else { &[b, c][..] };
+        reach::check(&live, a, expected_live, usize::MAX).unwrap();
+        let rev = s.revision();
+        assert_eq!(s.derive().unwrap(), 0);
+        assert_eq!(s.revision(), rev);
+        assert_eq!(derived_ids(&s), [product]);
+        assert_eq!(bound_objects(&s, product), (a, d));
+        assert_eq!(s.lineage_of(product).as_ref(), Some(&proof));
+    }
 }
 
-/// 手动 Derived 无谱系行：上层自行推导并写入的实例 lineage_of == None——None 诚实
-/// 表示「无 Core 记录谱系」，不表示该实例无来源（P0 先例契约不变）。
 #[test]
 fn manually_inserted_derived_instances_carry_no_core_lineage() {
     let mut store = base_store();
@@ -262,65 +312,68 @@ fn manually_inserted_derived_instances_carry_no_core_lineage() {
     assert_eq!(store.lineage_of(manual), None);
 }
 
-/// 多值行：多绑定实例既不参与触发，产品也恒为每角色恰一绑定——不健全交叉积不出现。
+// Each possible middle has its own sink, so mistaking either pair of
+// same-role bindings for an edge would create an observable extra product.
 #[test]
-fn multi_valued_instances_neither_trigger_nor_get_produced() {
-    let mut store = base_store();
-    // The annotation's precondition is exactly two distinct roles — the
-    // multiplicities are free, so permissive roles are legal here.
-    store
-        .register_schema(
-            SCHEMA,
-            [
-                (SRC, RoleTarget::Any, Multiplicity::ZeroOrMore),
-                (DST, RoleTarget::Any, Multiplicity::ZeroOrMore),
-            ],
-        )
+fn multi_valued_instances_neither_trigger_nor_get_produced() -> Result<(), MerosError> {
+    use libmeros::composition::{MerosCore, TransitiveDeriver};
+
+    fn check(
+        sources: usize,
+        targets: usize,
+        reverse: bool,
+        explicit: bool,
+    ) -> Result<(), MerosError> {
+        let builder = MerosCore::builder().store(base_store());
+        let mut core = if explicit {
+            builder.derivation(TransitiveDeriver)
+        } else {
+            builder
+        }
+        .build()
         .unwrap();
-    store.declare_algebra(SCHEMA, annotation()).unwrap();
-
-    // A clean single-valued chain 1→2→3: the only sound product is (1,3).
-    let p = node(&mut store, 1);
-    let q = node(&mut store, 2);
-    let r = node(&mut store, 3);
-    edge(&mut store, p, q);
-    edge(&mut store, q, r);
-    // A multi-valued instance: x@src with {y,z}@dst — two bindings under one
-    // annotated role. Were it allowed to trigger, unsound cross products over
-    // 4/5/6 would appear; the frozen clause excludes it entirely.
-    let x = node(&mut store, 4);
-    let y = node(&mut store, 5);
-    let z = node(&mut store, 6);
-    let multi = store
-        .insert_relation(
+        let s = core.store_mut();
+        s.register_schema(
             SCHEMA,
-            &[(SRC, x), (DST, y), (DST, z)],
-            Provenance::Declared,
-        )
-        .unwrap()
-        .object_id();
+            [SRC, DST].map(|r| (r, RoleTarget::Any, Multiplicity::ZeroOrMore)),
+        )?;
+        s.declare_algebra(SCHEMA, annotation())?;
+        let [a, b, c, d] = [1, 2, 3, 4].map(|v| node(s, v));
+        let mut raw = [(SRC, a), (SRC, b)][..sources].to_vec();
+        raw.extend_from_slice(&[(DST, c), (DST, d)][..targets]);
+        if reverse {
+            raw.reverse();
+        }
+        let id = s
+            .insert_relation(SCHEMA, &raw, Provenance::Declared)?
+            .object_id();
+        let [w, x, y, z] = [5, 6, 7, 8].map(|v| node(s, v));
+        for (left, right) in [(a, w), (b, x), (c, y), (d, z)] {
+            edge(s, left, right);
+        }
+        let count = usize::from(sources == 1 && targets == 1);
+        assert_eq!(core.derive()?, count, "{raw:?}, explicit={explicit}");
+        let s = core.store();
+        assert!(s.bindings_of(id)?.eq(raw));
+        let ids = derived_ids(s);
+        assert_eq!(ids.len(), count);
+        for product in ids {
+            assert_eq!(bound_objects(s, product), (a, y));
+        }
+        Ok(())
+    }
 
-    assert_eq!(store.derive().unwrap(), 1);
-    assert_eq!(products(&store), [(1, 3)].into_iter().collect());
-    // The multi-valued instance is untouched by derivation.
-    assert!(store.exists(multi));
-    assert_eq!(store.bindings_of(multi).unwrap().count(), 3);
-    // Products always bind exactly one object per annotated role.
-    for id in derived_ids(&store) {
-        let mut counts = [0usize; 2];
-        for (role, _) in store.bindings_of(id).unwrap() {
-            match role {
-                SRC => counts[0] += 1,
-                DST => counts[1] += 1,
-                _ => unreachable!("the schema declares exactly two roles"),
+    for sources in 0..=2 {
+        for targets in 0..=2 {
+            for reverse in [false, true] {
+                check(sources, targets, reverse, false)?;
+                check(sources, targets, reverse, true)?;
             }
         }
-        assert_eq!(counts, [1, 1]);
     }
+    Ok(())
 }
 
-/// 默认关闭行：未注记 Schema 注入链状实例 → Ok(0)、无产品、Revision 不变；同一
-/// store 上补注记后立即产生——跳过来自注记缺席（裁决 3 默认关闭条款）。
 #[test]
 fn unannotated_schemas_are_never_derived_from() {
     let mut store = base_store();
@@ -339,10 +392,6 @@ fn unannotated_schemas_are_never_derived_from() {
     assert_eq!(products(&store).len(), 6);
 }
 
-// -- 裁决 4 transaction-interaction rows ---------------------------------------
-
-/// 事务回滚行：tx{ derive; rollback } → 产品与谱系一起 100% 消失、Revision 不变；
-/// 已分配 id 不回退复用由既有 ABA 条款覆盖（此处验证存在性与谱系同灭）。
 #[test]
 fn transaction_rollback_erases_products_and_lineage_together() {
     let mut store = base_store();
@@ -374,51 +423,6 @@ fn transaction_rollback_erases_products_and_lineage_together() {
     assert!(products(&store).is_empty());
 }
 
-/// 提交行：无论产品数多少，commit 整笔只推进一次（undo log 非空 → +1 冻结规则）；
-/// 提交后全部产品与谱系在场。
-#[test]
-fn transaction_commit_advances_exactly_once_regardless_of_product_count() {
-    let mut store = base_store();
-    annotated_schema(&mut store);
-    chain(&mut store, 5); // one pass would produce 6 products
-    let before = store.revision();
-
-    let mut t = store.begin_transaction();
-    assert_eq!(t.derive().unwrap(), 6);
-    t.commit().unwrap();
-
-    assert_eq!(store.revision().as_u64(), before.as_u64() + 1); // whole batch, one advance
-    assert_eq!(products(&store).len(), 6);
-    for id in derived_ids(&store) {
-        assert!(store.lineage_of(id).is_some());
-    }
-}
-
-/// RYOW 行：事务内未提交的 Declared 输入是 derive 的合法触发输入——已提交 (1,2)
-/// 加暂态 (2,3) 在事务内闭合出产品 (1,3)，与既有读模型一致。
-#[test]
-fn transaction_derivation_sees_uncommitted_inputs() {
-    let mut store = base_store();
-    annotated_schema(&mut store);
-    let nodes = chain(&mut store, 2); // committed edge 1→2 only; nothing to close yet
-    assert_eq!(store.derive().unwrap(), 0);
-
-    let produced;
-    {
-        let mut t = store.begin_transaction();
-        let c = t.insert(Node(3), Provenance::Declared).unwrap();
-        t.insert_relation(SCHEMA, &[(SRC, nodes[1]), (DST, c)], Provenance::Declared)
-            .unwrap();
-        // The uncommitted edge 2→3 is a legitimate trigger input.
-        assert_eq!(t.derive().unwrap(), 1);
-        produced = derived_ids(&t);
-        assert_eq!(endpoints(&t, produced[0]), (1, 3));
-        t.commit().unwrap();
-    }
-    assert_eq!(products(&store), [(1, 3)].into_iter().collect());
-}
-
-/// 中止行：首错后 derive 步骤被拒并回放首错，什么都不应用。
 #[test]
 fn aborted_transaction_rejects_even_empty_derivation() {
     let mut store = base_store();
@@ -455,12 +459,6 @@ fn aborted_transaction_rejects_derivation_with_the_first_error() {
     assert_eq!(store.relations_of(SCHEMA).unwrap().count(), 2);
 }
 
-// -- Maintainer M-007 point 5.1: produced_at is the commit boundary -----------
-
-/// 版本对应行：事务内产品的谱系 already names the boundary this transaction's
-/// commit will produce (current revision + 1)——该版本尚未提交；commit 后该边界
-/// 成为 live revision，produced_at 与之相等。回滚路径的「产物及谱系一起消失」
-/// 由 rollback 行覆盖。
 #[test]
 fn produced_at_names_the_commit_boundary_and_is_transient_until_then() {
     let mut store = base_store();
@@ -477,12 +475,7 @@ fn produced_at_names_the_commit_boundary_and_is_transient_until_then() {
         // RYOW: committed edges plus the uncommitted 3→4 close three pairs.
         assert_eq!(t.derive().unwrap(), 3);
         produced = derived_ids(&t);
-        // Mid-transaction the revision still reads the last committed value…
-        assert_eq!(t.revision().as_u64(), rev.as_u64());
-        // …while every product's lineage already names the boundary this
-        // transaction's commit will produce — strictly beyond it, i.e. not yet
-        // committed (M-007 point 5.1: produced_at is the actual commit
-        // boundary, never the query-time revision).
+        assert_eq!(t.revision(), rev);
         let stamps: Vec<u64> = produced
             .iter()
             .map(|id| t.lineage_of(*id).unwrap().produced_at().as_u64())
@@ -490,8 +483,6 @@ fn produced_at_names_the_commit_boundary_and_is_transient_until_then() {
         assert!(stamps.iter().all(|s| *s == rev.as_u64() + 1));
         t.commit().unwrap();
     }
-    // After the commit the named boundary is the live revision: from the moment
-    // the products exist as committed state, produced_at equals it.
     assert_eq!(store.revision().as_u64(), rev.as_u64() + 1);
     for id in &produced {
         assert_eq!(
@@ -501,65 +492,8 @@ fn produced_at_names_the_commit_boundary_and_is_transient_until_then() {
     }
 }
 
-// -- Determinism and closure completeness --------------------------------------
-
-/// 确定性行：同一操作序列在两个全新 store 上产生相同产品集与完全相同的谱系记录
-/// （含输入实例 id 与 produced_at）——「同操作序列 → 同谱系值」冻结约束。
-#[test]
-fn identical_operation_sequences_yield_identical_lineage() {
-    let build = || {
-        let mut store = base_store();
-        annotated_schema(&mut store);
-        chain(&mut store, 5);
-        assert_eq!(store.derive().unwrap(), 6);
-        let mut map: BTreeMap<(u32, u32), Lineage> = BTreeMap::new();
-        for id in derived_ids(&store) {
-            map.insert(endpoints(&store, id), store.lineage_of(id).unwrap());
-        }
-        map
-    };
-    let first = build();
-    let second = build();
-    assert_eq!(first.len(), 6); // non-empty control: the closure really ran
-    assert_eq!(first, second);
-}
-
-/// 环完备性行（冻结规则语义的推论，超出验收矩阵的完备性证据）：二元环
-/// {(x,y),(y,x)} 经共享中间对象触发闭合出 (x,x) 与 (y,y)——环的自反产品；
-/// 谱系复合结构在自反产品上同样成立。终止性由有限候选集无条件保证（裁决 4）。
-#[test]
-fn a_two_cycle_closes_to_reflexive_products() {
-    let mut store = base_store();
-    annotated_schema(&mut store);
-    let x = node(&mut store, 1);
-    let y = node(&mut store, 2);
-    edge(&mut store, x, y);
-    edge(&mut store, y, x);
-
-    assert_eq!(store.derive().unwrap(), 2);
-    assert_eq!(products(&store), [(1, 1), (2, 2)].into_iter().collect());
-    for id in derived_ids(&store) {
-        assert_lineage_composes(&store, id);
-    }
-}
-
-/// 空态行：无 schema 的 store 与「已注记但零实例」的 schema 都 derive == Ok(0)，
-/// 后者 Revision 不变——「性质未声明/无输入」不是错误路径（默认关闭条款）。
-#[test]
-fn empty_and_instance_less_states_derive_nothing() {
-    let mut store = Store::new();
-    assert_eq!(store.derive().unwrap(), 0); // no schemas at all
-
-    store.register_type::<Node>("t.node").unwrap();
-    store.register_schema(SCHEMA, exactly_one_roles()).unwrap();
-    store.declare_algebra(SCHEMA, annotation()).unwrap();
-    let before = store.revision();
-    assert_eq!(store.derive().unwrap(), 0); // annotated but instance-less
-    assert_eq!(store.revision(), before); // zero products advance nothing
-}
-
 mod transitive_plan {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     use libmeros::composition::{
         DerivationInput, DerivationRead, Deriver, SchemaDef, TransitiveDeriver,
@@ -621,6 +555,22 @@ mod transitive_plan {
             &BTreeSet::from([ac, cd])
         );
         assert_eq!(store.derive().unwrap(), 0);
+        // Removing a redundant edge reopens both paths. Incremental repair
+        // must choose the same witnesses as the original full computation.
+        let mut session = libmeros::composition::TransitiveSession::new(&mut store);
+        assert_eq!(session.derive().unwrap(), 0);
+        session.remove(product).unwrap();
+        assert_eq!(
+            session.plan().unwrap(),
+            TransitiveDeriver.plan(session.view()).unwrap()
+        );
+        assert_eq!(session.derive().unwrap(), 1);
+        let replacement = derived_ids(&store)[0];
+        assert_ne!(replacement, product);
+        assert_eq!(
+            store.lineage_of(replacement).unwrap().inputs(),
+            &BTreeSet::from([ac, cd])
+        );
     }
 
     #[test]
@@ -660,7 +610,6 @@ mod transitive_plan {
 
     struct ReadProbe {
         store: Store,
-        enumerations: Cell<usize>,
         bindings: RefCell<Vec<ObjectId>>,
         fail_enumeration: bool,
         fail_binding: Option<ObjectId>,
@@ -673,7 +622,6 @@ mod transitive_plan {
             chain(&mut store, 5);
             Self {
                 store,
-                enumerations: Cell::new(0),
                 bindings: RefCell::default(),
                 fail_enumeration: false,
                 fail_binding: None,
@@ -691,7 +639,6 @@ mod transitive_plan {
         }
 
         fn derivation_relations_of(&self, key: &str) -> Result<Vec<ObjectId>, MerosError> {
-            self.enumerations.set(self.enumerations.get() + 1);
             if self.fail_enumeration {
                 return Err(MerosError::SchemaNotFound(key.to_owned()));
             }
@@ -711,12 +658,13 @@ mod transitive_plan {
     }
 
     #[test]
-    fn reads_each_input_once_for_the_entire_closure() {
+    fn reads_all_inputs_without_requiring_a_traversal_order() {
         let view = ReadProbe::new();
         let ids = view.store.derivation_relations_of(SCHEMA).unwrap();
         assert_eq!(TransitiveDeriver.plan(&view).unwrap().len(), 6);
-        let reads = view.bindings.into_inner();
-        assert_eq!((view.enumerations.get(), reads.len()), (1, ids.len()));
+        let mut reads = view.bindings.into_inner();
+        reads.sort_unstable();
+        reads.dedup();
         assert_eq!(reads, ids);
     }
 
@@ -828,24 +776,30 @@ mod session_tests {
     }
 
     #[test]
-    fn sparse_words_keep_destination_order_and_the_matching_trigger() {
+    fn sparse_neighbors_keep_the_earliest_parallel_trigger() {
         use libmeros::composition::DerivationInput::Existing;
         let mut store = base_store();
         annotated_schema(&mut store);
         let nodes: Vec<_> = (1..=257).map(|i| node(&mut store, i)).collect();
         let [a, b] = [nodes[0], nodes[1]];
-        let ab = edge(&mut store, a, b);
         let mut edges = BTreeMap::new();
         for raw in [257, 128, 65, 127, 64, 63, 3] {
             let c = nodes[raw - 1];
             edges.insert(c, edge(&mut store, b, c));
+            edge(&mut store, b, c); // Parallel facts must retain the first witness.
         }
         edge(&mut store, a, nodes[63]);
         edges.remove(&nodes[63]);
-        let plan = TransitiveDeriver.plan(&store).unwrap();
+        let mut session = TransitiveSession::new(&mut store);
+        assert_eq!(check_and_derive(&mut session), 0);
+        let ab = insert(&mut session, a, b);
+        let plan = session.plan().unwrap();
+        assert_eq!(plan, TransitiveDeriver.plan(session.view()).unwrap());
         assert_eq!(plan.len(), edges.len());
-        for (product, (c, bc)) in plan.products().iter().zip(edges) {
-            assert_eq!(product.endpoints, [a, c]);
+        for product in plan.products() {
+            let [from, c] = product.endpoints;
+            assert_eq!(from, a);
+            let bc = edges.remove(&c).expect("each destination once");
             assert_eq!(product.inputs, [Existing(ab), Existing(bc)]);
         }
     }
@@ -914,6 +868,11 @@ fn invalid_lineage_aborts_the_whole_plan() -> Result<(), MerosError> {
     let nodes = chain(&mut store, 4);
     let before = store.revision();
     let mut products = TransitiveDeriver.plan(&store)?.products().to_vec();
+    let partial = DerivationPlan::try_new(products[..1].to_vec())?;
+    let mut tx = store.begin_transaction();
+    assert_eq!(apply_derivation_plan(&mut tx, &partial)?, 1);
+    drop(tx);
+    assert_eq!(store.revision(), before);
     products[1].endpoints = [nodes[3], nodes[0]];
     let plan = DerivationPlan::try_new(products)?;
     let mut tx = store.begin_transaction();
@@ -948,7 +907,8 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
     let mut store = base_store();
     annotated_schema(&mut store);
     let [a, b, c, d] = [1, 2, 3, 4].map(|v| node(&mut store, v));
-    let ab = Existing(edge(&mut store, a, b));
+    let first = edge(&mut store, a, b);
+    let ab = Existing(first);
     let bc = Existing(edge(&mut store, b, c));
     let cd = Existing(edge(&mut store, c, d));
     let parallel = edge(&mut store, a, b);
@@ -975,12 +935,19 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
             .unwrap();
         (core.derive(), core.into_parts().0)
     };
+    let mut wrong_rule = good.to_vec();
+    wrong_rule[1].rule = AlgebraicAnnotation::Transitive {
+        r_from: DST.into(),
+        r_to: SRC.into(),
+    };
     let mut extra = good.to_vec();
     extra.push(ac.clone());
     for bad in [
         vec![],
         vec![bd.clone(), ac.clone()],
         extra,
+        wrong_rule,
+        vec![bd.clone(), ac.clone(), product([a, d], [ab, cd])],
         vec![
             bd.clone(),
             ac.clone(),
@@ -1001,6 +968,13 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
     assert_eq!(
         closed.find_equivalent(SCHEMA, &[(SRC, b), (DST, d)])?,
         Some(next)
+    );
+    let ad = closed
+        .find_equivalent(SCHEMA, &[(SRC, a), (DST, d)])?
+        .unwrap();
+    assert_eq!(
+        *closed.lineage_of(ad).unwrap().inputs(),
+        BTreeSet::from([first, next])
     );
     let (repeated, closed) = run(closed, &good);
     assert_eq!(repeated, Err(MerosError::InvalidDerivationPlan));

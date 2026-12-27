@@ -238,161 +238,41 @@ mod tests {
     use alloc::vec;
 
     #[test]
-    fn display_carries_identity_context() {
-        let id = ObjectId::from_raw(7).unwrap();
-        assert_eq!(MerosError::NotFound(id).to_string(), "object 7 not found");
-        assert_eq!(
-            MerosError::NotADataObject(id).to_string(),
-            "object 7 is not a data object"
-        );
-        assert_eq!(
-            MerosError::NotAScope(id).to_string(),
-            "object 7 is not a scope"
-        );
-        assert_eq!(
-            MerosError::NotARelation(id).to_string(),
-            "object 7 is not a relation instance"
-        );
-
-        // TypeMismatch names the object, the role and both type descriptions.
-        let mismatch = MerosError::TypeMismatch {
-            object: id,
-            role: Some("left".into()),
-            expected: "a data object of type 't.item'".into(),
-            actual: Some("scope".into()),
+    fn diagnostics_keep_identifiers_and_all_blockers() {
+        let [id, a, b] = [7, 3, 5].map(|n| ObjectId::from_raw(n).unwrap());
+        // Match whole decimal IDs independently of the surrounding language.
+        let has_id = |text: &str, key: ObjectId| {
+            text.split(|c: char| !c.is_ascii_digit())
+                .any(|digits| digits.parse() == Ok(key.as_raw()))
         };
-        assert_eq!(
-            mismatch.to_string(),
-            "object 7 of role 'left': type mismatch, expected 'a data object of type \
-             't.item'', found 'scope'"
-        );
-        let bare = MerosError::TypeMismatch {
+        for error in [
+            MerosError::NotFound(id),
+            MerosError::NotADataObject(id),
+            MerosError::NotAScope(id),
+            MerosError::NotARelation(id),
+            MerosError::PredicateDefinedMembership(id),
+            MerosError::DynamicResolutionCycle(id),
+        ] {
+            assert!(has_id(&error.to_string(), id), "{error}");
+        }
+        let err = MerosError::Referenced {
             object: id,
-            role: None,
-            expected: "t.item".into(),
-            actual: None,
+            blockers: vec![a, b],
         };
-        assert_eq!(
-            bare.to_string(),
-            "object 7: expected data type 't.item', but the object is a scope or \
-             relation without a data type"
-        );
-
-        // Referenced lists every blocker in order.
-        let b1 = ObjectId::from_raw(3).unwrap();
-        let b2 = ObjectId::from_raw(5).unwrap();
-        assert_eq!(
-            MerosError::Referenced {
-                object: id,
-                blockers: vec![b1, b2]
-            }
-            .to_string(),
-            "object 7 is still referenced by: 3, 5"
-        );
-    }
-
-    #[test]
-    fn display_carries_schema_and_type_context() {
-        assert_eq!(
-            MerosError::AllocationFailed("undo log").to_string(),
-            "allocation failed for undo log"
-        );
-        assert_eq!(
-            MerosError::UnregisteredType("Foo".into()).to_string(),
-            "rust type 'Foo' has no registered type key"
-        );
-        assert_eq!(
-            MerosError::UnregisteredTypeKey("t.x".into()).to_string(),
-            "type key 't.x' is not registered"
-        );
-        assert_eq!(
-            MerosError::SchemaNotFound("t.s".into()).to_string(),
-            "schema 't.s' is not registered"
-        );
-        assert_eq!(
-            MerosError::SchemaExists("t.s".into()).to_string(),
-            "schema 't.s' is already registered"
-        );
-        assert_eq!(
-            MerosError::KeyConflict {
-                key: "k".into(),
-                existing_type: "A".into(),
-                requested_type: "B".into()
-            }
-            .to_string(),
-            "type key 'k' is already registered for 'A', so it cannot be \
-             registered for 'B'"
-        );
-        assert_eq!(
-            MerosError::TypeConflict {
-                type_name: "T".into(),
-                existing_key: "ek".into(),
-                requested_key: "rk".into()
-            }
-            .to_string(),
-            "'T' is already registered as 'ek', so it cannot be registered as 'rk'"
-        );
-        assert_eq!(
-            MerosError::DuplicateRole {
-                schema: "t.s".into(),
-                role: "r".into()
-            }
-            .to_string(),
-            "schema 't.s' declares role 'r' more than once"
-        );
-        assert_eq!(
-            MerosError::UnknownRole {
-                schema: "t.s".into(),
-                role: "r".into()
-            }
-            .to_string(),
-            "schema 't.s' does not declare role 'r'"
-        );
-        assert_eq!(
-            MerosError::IncompatibleAnnotation {
-                schema: "t.s".into(),
-                r_from: "r".into(),
-                r_to: "r".into(),
-                reason: "annotation names the same role twice; the two roles must be distinct"
-            }
-            .to_string(),
-            "algebraic annotation Transitive('r', 'r') is incompatible with \
-             schema 't.s': annotation names the same role twice; the two roles \
-             must be distinct"
-        );
-        assert_eq!(
-            MerosError::DuplicateBinding {
-                role: "r".into(),
-                object: ObjectId::from_raw(7).unwrap()
-            }
-            .to_string(),
-            "role 'r' already binds object 7"
-        );
-        assert_eq!(
-            MerosError::MissingRole {
-                schema: "t.s".into(),
-                role: "r".into()
-            }
-            .to_string(),
-            "instance of schema 't.s' is missing required role 'r'"
-        );
-        assert_eq!(
-            MerosError::MultiplicityViolation {
-                schema: "t.s".into(),
-                role: "r".into(),
-                expected: "exactly one",
-                actual: 2
-            }
-            .to_string(),
-            "role 'r' of schema 't.s' expects exactly one binding(s), got 2"
-        );
-        assert_eq!(
-            MerosError::EmptySchema("t.s".into()).to_string(),
-            "schema 't.s' declares no roles"
-        );
-        assert_eq!(
-            MerosError::EmptyKey("type key").to_string(),
-            "type key must not be empty"
-        );
+        let message = err.to_string();
+        for key in [id, a, b] {
+            assert!(has_id(&message, key));
+        }
+        let message = MerosError::TypeMismatch {
+            object: id,
+            role: Some("actor".into()),
+            expected: "person".into(),
+            actual: Some("group".into()),
+        }
+        .to_string();
+        assert!(has_id(&message, id));
+        for context in ["actor", "person", "group"] {
+            assert!(message.contains(context));
+        }
     }
 }

@@ -15,7 +15,7 @@
 use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use core::{any::Any, ops::Deref};
 
-use crate::derivation::Lineage;
+use crate::derivation::{Lineage, composes, endpoints};
 use crate::memory::object::ObjectData;
 use crate::memory::store::Store;
 use crate::provenance::Provenance;
@@ -348,7 +348,7 @@ impl<'a> Transaction<'a> {
         self.ensure_writable()?;
         match self
             .store
-            .insert_relation_inner(schema_key, bindings, provenance, || {
+            .insert_relation_inner(schema_key, bindings, provenance, |_, _| {
                 reserve_undo(&mut self.undo_log)
             }) {
             Ok(id) => {
@@ -363,6 +363,8 @@ impl<'a> Transaction<'a> {
     /// Lineage record. The product is written through the same validated
     /// relation path as `insert_relation`, stamped `Derived`, and the lineage
     /// `produced_at` names the boundary this transaction's commit will produce.
+    /// Both triggers must be live and compose into this product at insertion.
+    /// They may be deleted later, leaving historical lineage.
     pub fn insert_derived_relation(
         &mut self,
         schema_key: &str,
@@ -372,11 +374,33 @@ impl<'a> Transaction<'a> {
     ) -> Result<RelationId, MerosError> {
         self.ensure_writable()?;
         let produced_at = self.store.revision().after_one_advance();
-        match self
-            .store
-            .insert_relation_inner(schema_key, bindings, Provenance::Derived, || {
+        match self.store.insert_relation_inner(
+            schema_key,
+            bindings,
+            Provenance::Derived,
+            |store, schema| {
+                let trigger = |id| {
+                    let ObjectData::Relation(fact) = store.objects.get(id)? else {
+                        return None;
+                    };
+                    if fact.schema_key.as_ref() != schema_key {
+                        return None;
+                    }
+                    endpoints(fact.bindings.iter().map(|(r, o)| (r.as_ref(), *o)), &rule)
+                };
+                if schema.algebra() != Some(&rule) || inputs.len() != 2 {
+                    return Err(MerosError::InvalidDerivationPlan);
+                }
+                let product = endpoints(bindings.iter().copied(), &rule);
+                let left = inputs.first().and_then(trigger);
+                let right = inputs.last().and_then(trigger);
+                match (product, left, right) {
+                    (Some(p), Some(a), Some(b)) if composes(p, a, b) => {}
+                    _ => return Err(MerosError::InvalidDerivationPlan),
+                }
                 reserve_undo(&mut self.undo_log)
-            }) {
+            },
+        ) {
             Ok(id) => {
                 self.store
                     .lineages
@@ -701,7 +725,7 @@ mod tests {
             );
             let error = tx
                 .store
-                .insert_relation_inner("s", &[("r", b)], Provenance::Observed, denied)
+                .insert_relation_inner("s", &[("r", b)], Provenance::Observed, |_, _| denied())
                 .unwrap_err();
             assert_eq!(tx.next_id, next);
             assert_eq!(tx.relations_of("s").unwrap().count(), 0);
@@ -743,7 +767,9 @@ mod tests {
             Some(MerosError::NotFound(missing))
         );
         assert_eq!(
-            store.insert_relation_inner("s", &[("r", missing)], Provenance::Declared, unexpected),
+            store.insert_relation_inner("s", &[("r", missing)], Provenance::Declared, |_, _| {
+                unexpected()
+            }),
             Err(MerosError::NotFound(missing))
         );
         assert_eq!(store.next_id.get(), 1);

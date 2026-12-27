@@ -30,7 +30,7 @@ impl Store {
         bindings: &[(&str, ObjectId)],
         provenance: Provenance,
     ) -> Result<RelationId, MerosError> {
-        let id = self.insert_relation_inner(schema_key, bindings, provenance, || Ok(()))?;
+        let id = self.insert_relation_inner(schema_key, bindings, provenance, |_, _| Ok(()))?;
         self.advance_revision();
         Ok(RelationId::from_object_id(id))
     }
@@ -44,7 +44,7 @@ impl Store {
         schema_key: &str,
         bindings: &[(&str, ObjectId)],
         provenance: Provenance,
-        reserve_undo: impl FnOnce() -> Result<(), MerosError>,
+        before_insert: impl FnOnce(&Store, &crate::schema::SchemaDef) -> Result<(), MerosError>,
     ) -> Result<ObjectId, MerosError> {
         let definition = self
             .schemas
@@ -72,7 +72,7 @@ impl Store {
         if !self.transaction_active {
             self.require_revision_headroom();
         }
-        reserve_undo()?;
+        before_insert(self, definition)?;
         let id = self.allocate_id();
         self.indexes
             .relation_inserted(id, &stored.schema_key, &stored.bindings);

@@ -932,9 +932,11 @@ fn validate_lineages(
             let second = relation_object(objects, live_inputs[1], product_id)?;
             let (a_from, a_to) = single_role_bindings(first, r_from, r_to, live_inputs[0])?;
             let (b_from, b_to) = single_role_bindings(second, r_from, r_to, live_inputs[1])?;
-            let composes_forward = a_from == product_from && a_to == b_from && b_to == product_to;
-            let composes_backward = b_from == product_from && b_to == a_from && a_to == product_to;
-            if !(composes_forward || composes_backward) {
+            if !crate::derivation::composes(
+                [product_from, product_to],
+                [a_from, a_to],
+                [b_from, b_to],
+            ) {
                 return Err(CodecError::InvalidLineage {
                     product: product_id,
                     reason: "live lineage inputs do not compose into the product",

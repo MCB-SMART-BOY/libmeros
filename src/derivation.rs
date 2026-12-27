@@ -5,6 +5,35 @@ use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use crate::schema::{AlgebraicAnnotation, SchemaDef};
 use crate::types::{MerosError, ObjectId, Revision, SchemaId};
 
+// An eligible fact has exactly one endpoint per annotated role, in either storage order.
+pub(crate) fn endpoints<'a>(
+    mut bindings: impl Iterator<Item = (&'a str, ObjectId)>,
+    rule: &AlgebraicAnnotation,
+) -> Option<[ObjectId; 2]> {
+    let AlgebraicAnnotation::Transitive { r_from, r_to } = rule;
+    let (first, x) = bindings.next()?;
+    let (second, y) = bindings.next()?;
+    if bindings.next().is_some() {
+        return None;
+    }
+    if first == r_from.as_ref() && second == r_to.as_ref() {
+        Some([x, y])
+    } else if first == r_to.as_ref() && second == r_from.as_ref() {
+        Some([y, x])
+    } else {
+        None
+    }
+}
+
+// Lineage stores an unordered set, so the lower input ID need not be the left fact.
+pub(crate) fn composes(
+    [x, z]: [ObjectId; 2],
+    [a, b]: [ObjectId; 2],
+    [c, d]: [ObjectId; 2],
+) -> bool {
+    (x == a && b == c && d == z) || (x == c && d == a && b == z)
+}
+
 /// Minimal read-only state surface used by derivation engines to compute a plan.
 ///
 /// Stores, transactions and snapshots implement this view without exposing

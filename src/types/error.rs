@@ -104,7 +104,7 @@ pub enum MerosError {
     EmptySchema(String),
     /// A registration key or role name is empty.
     EmptyKey(&'static str),
-    /// A product repeated a trigger or referenced an invalid planned product.
+    /// A product references invalid triggers or does not follow from its inputs.
     InvalidDerivationPlan,
     /// A checked reservation failed before the write was applied. The purpose
     /// of the allocation can be recorded and replayed without allocating.

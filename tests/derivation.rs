@@ -902,3 +902,29 @@ mod session_tests {
         }
     }
 }
+
+#[test]
+fn invalid_lineage_aborts_the_whole_plan() -> Result<(), MerosError> {
+    use libmeros::composition::{
+        DerivationPlan, Deriver, TransitiveDeriver, apply_derivation_plan,
+    };
+
+    let mut store = base_store();
+    annotated_schema(&mut store);
+    let nodes = chain(&mut store, 4);
+    let before = store.revision();
+    let mut products = TransitiveDeriver.plan(&store)?.products().to_vec();
+    products[1].endpoints = [nodes[3], nodes[0]];
+    let plan = DerivationPlan::try_new(products)?;
+    let mut tx = store.begin_transaction();
+    assert_eq!(
+        apply_derivation_plan(&mut tx, &plan),
+        Err(MerosError::InvalidDerivationPlan)
+    );
+    assert_eq!(tx.remove(nodes[0]), Err(MerosError::InvalidDerivationPlan));
+    assert_eq!(tx.commit(), Err(MerosError::InvalidDerivationPlan));
+    assert_eq!(store.revision(), before);
+    assert_eq!(store.relations_of(SCHEMA)?.count(), 3);
+    assert_eq!(store.derive()?, 3);
+    Ok(())
+}

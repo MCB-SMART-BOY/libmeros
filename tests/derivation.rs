@@ -913,10 +913,11 @@ fn invalid_lineage_aborts_the_whole_plan() -> Result<(), MerosError> {
     Ok(())
 }
 
-#[test]
-fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), MerosError> {
-    use libmeros::composition::{DerivationInput::*, *};
-
+fn run_proposal(
+    store: Store,
+    products: &[libmeros::composition::DerivationProduct],
+) -> (Result<usize, MerosError>, Store) {
+    use libmeros::composition::*;
     struct Engine<'a>(&'a [DerivationProduct]);
     impl CapabilityProvider for Engine<'_> {
         fn capability() -> Capability {
@@ -928,6 +929,101 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
             DerivationPlan::try_new(self.0.to_vec())
         }
     }
+
+    let mut core = MerosCore::builder()
+        .derivation(Engine(products))
+        .store(store)
+        .query(IndexedQuery)
+        .codec(CsrCodec)
+        .build()
+        .unwrap();
+    (core.derive(), core.into_parts().0)
+}
+
+#[test]
+fn schema_order_does_not_invent_a_missing_edge() -> Result<(), MerosError> {
+    use libmeros::composition::{CodecState, Deriver, TransitiveDeriver};
+    let mut store = base_store();
+    let [x, y, z] = [1, 2, 3].map(|v| node(&mut store, v));
+    for key in ["c", "b", "a"] {
+        store.register_schema(key, exactly_one_roles())?;
+        store.declare_algebra(key, annotation())?;
+        for (u, v) in [(x, y), (y, z)] {
+            store.insert_relation(key, &[(SRC, u), (DST, v)], Provenance::Declared)?;
+        }
+    }
+    store.register_schema("plain", exactly_one_roles())?;
+    let plan = TransitiveDeriver.plan(&store)?;
+    let [a, b, c] = plan.products() else {
+        panic!("expected one product per schema")
+    };
+    let before = (store.revision(), store.next_id_raw());
+    let mut unknown = a.clone();
+    unknown.schema_key = "unknown".into();
+    let mut plain = a.clone();
+    plain.schema_key = "plain".into();
+    for (items, index, reason) in [
+        (
+            vec![b, c],
+            None,
+            Reason::MissingEdge {
+                schema: "a".into(),
+                endpoints: [x, z],
+            },
+        ),
+        (
+            vec![a, a, b, c],
+            Some(1),
+            Reason::DuplicateProduct { endpoints: [x, z] },
+        ),
+        (
+            vec![b, a, c],
+            Some(0),
+            Reason::SchemaOrder {
+                expected: "a".into(),
+                actual: "b".into(),
+            },
+        ),
+        (
+            vec![a, c, b],
+            Some(1),
+            Reason::SchemaOrder {
+                expected: "b".into(),
+                actual: "c".into(),
+            },
+        ),
+        (
+            vec![&unknown, a, b, c],
+            Some(0),
+            Reason::UnexpectedSchema {
+                schema: "unknown".into(),
+            },
+        ),
+        (
+            vec![a, &plain, b, c],
+            Some(1),
+            Reason::UnexpectedSchema {
+                schema: "plain".into(),
+            },
+        ),
+    ] {
+        let batch: Vec<_> = items.into_iter().cloned().collect();
+        let (result, s) = run_proposal(store, &batch);
+        assert_eq!(
+            result,
+            Err(rejected(DerivationStage::Closure, index, reason))
+        );
+        store = s;
+        assert_eq!((store.revision(), store.next_id_raw()), before);
+        assert!(store.codec_lineages().is_empty());
+    }
+    assert_eq!(run_proposal(store, plan.products()).0, Ok(3));
+    Ok(())
+}
+
+#[test]
+fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), MerosError> {
+    use libmeros::composition::{DerivationInput::*, *};
 
     let mut store = base_store();
     annotated_schema(&mut store);
@@ -950,16 +1046,6 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
     let ac = product([a, c], [ab, bc]);
     let ad = product([a, d], [ab, Planned(0)]);
     let good = [bd.clone(), ac.clone(), ad.clone()];
-    let run = |store, products: &[DerivationProduct]| {
-        let mut core = MerosCore::builder()
-            .derivation(Engine(products))
-            .store(store)
-            .query(IndexedQuery)
-            .codec(CsrCodec)
-            .build()
-            .unwrap();
-        (core.derive(), core.into_parts().0)
-    };
     let mut wrong_rule = good.to_vec();
     wrong_rule[1].rule = AlgebraicAnnotation::Transitive {
         r_from: DST.into(),
@@ -1031,7 +1117,7 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
             Reason::InvalidInput { id: parallel },
         ),
     ] {
-        let (result, unchanged) = run(store, &bad);
+        let (result, unchanged) = run_proposal(store, &bad);
         assert_eq!(
             result,
             Err(rejected(DerivationStage::Closure, index, reason))
@@ -1040,7 +1126,7 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
         assert_eq!(store.revision(), before);
         assert_eq!(store.relations_of(SCHEMA)?.count(), 4);
     }
-    let (result, closed) = run(store, &good);
+    let (result, closed) = run_proposal(store, &good);
     assert_eq!(result, Ok(3));
     assert_eq!(closed.revision().as_u64(), before.as_u64() + 1);
     assert_eq!(
@@ -1054,7 +1140,7 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
         *closed.lineage_of(ad).unwrap().inputs(),
         BTreeSet::from([first, next])
     );
-    let (repeated, closed) = run(closed, &good);
+    let (repeated, closed) = run_proposal(closed, &good);
     assert_eq!(
         repeated,
         Err(rejected(
@@ -1063,7 +1149,7 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
             Reason::DuplicateProduct { endpoints: [b, d] }
         ))
     );
-    let (empty, closed) = run(closed, &[]);
+    let (empty, closed) = run_proposal(closed, &[]);
     assert_eq!(empty, Ok(0));
     assert_eq!(closed.revision().as_u64(), before.as_u64() + 1);
     Ok(())

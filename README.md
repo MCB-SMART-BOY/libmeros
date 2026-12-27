@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `DerivationStage::Closure` | 触发无法衔接、重复产物、缺边 | `MerosCore::derive` 对显式指定的引擎在开启事务前检查完整计划。默认内建引擎省去重复检查 |
 | `DerivationStage::Write` | 规则不符、输入不是有效关系、两种输入顺序都无法证明产物 | 事务记录首错，提交失败并回滚。之前已发出的编号仍保留 |
 
-`product_index` 从 0 开始。漏项没有可指向的产物，`DerivationReason::MissingEdge` 提供模式和一条缺边。直接调用 `insert_derived_relation` 也没有计划序号。自定义后端需实现 `TransactionWrite::insert_derived_relation_at`，将可选序号连同首错一起记录。`apply_derivation_plan` 允许逐批应用局部结果，逐条检查见证。模式和绑定的常规校验仍优先，失败时保留对应领域错误。
+`product_index` 从 0 开始。漏项没有可指向的产物，`DerivationReason::MissingEdge` 提供模式和一条缺边。完整计划按模式键的字典序分组，同一模式内允许其他合法的见证顺序。如果所需的边实际位于后面的组中，`SchemaOrder` 会指出挡在前面的产物序号以及预期和实际模式。未知或未声明规则的模式用 `UnexpectedSchema`。直接调用 `insert_derived_relation` 也没有计划序号。自定义后端需实现 `TransactionWrite::insert_derived_relation_at`，将可选序号连同首错一起记录。`apply_derivation_plan` 允许逐批应用局部结果，逐条检查见证。模式和绑定的常规校验仍优先，失败时保留对应领域错误。
 
 `MultiplicityViolation.expected` 使用 `Multiplicity`，`IncompatibleAnnotation.reason` 使用 `AnnotationReason`，`TypeMismatch` 的预期和实际类型分别使用 `RoleTarget` 和 `ActualType`。`CodecError::Semantic` 通过 `core::error::Error::source` 返回原始 `MerosError`。编号、模式、类型键及编解码器消息可能包含私有信息。对外输出应由宿主按权限选择字段，避免直接转发 `Debug` 或 `Display`。
 

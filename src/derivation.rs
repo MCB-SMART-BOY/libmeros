@@ -216,11 +216,31 @@ impl DerivationPlan {
                     // Scan for a witness only after the subset fast path failed.
                     && let Some(&to) = row.difference(&rows[&a]).next()
                 {
+                    // Rows cover the consumed prefix only. If the exact edge
+                    // occurs later, identify the product that blocked its group.
+                    let endpoints = [a, to];
+                    if let Some((index, first)) = pending.next()
+                        && pending
+                            .any(|(_, p)| p.schema_key.as_str() == key && p.endpoints == endpoints)
+                    {
+                        let actual = first.schema_key.clone();
+                        let reason = match store
+                            .derivation_schema(actual.as_str())
+                            .and_then(SchemaDef::algebra)
+                        {
+                            Some(_) => Reason::SchemaOrder {
+                                expected: SchemaId::new(&key),
+                                actual,
+                            },
+                            None => Reason::UnexpectedSchema { schema: actual },
+                        };
+                        return Err(reject(Some(index), reason));
+                    }
                     return Err(reject(
                         None,
                         Reason::MissingEdge {
                             schema: SchemaId::new(&key),
-                            endpoints: [a, to],
+                            endpoints,
                         },
                     ));
                 }

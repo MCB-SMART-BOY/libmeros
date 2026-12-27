@@ -412,8 +412,9 @@ impl<S, Q, D, C> MerosCore<S, Q, D, C> {
     /// Close all annotated schemas in one transaction. Before issuing IDs,
     /// check plans from explicitly selected engines (even empty plans) for
     /// ordered witnesses, new products and full positive closure. Parallel
-    /// instances trigger through the earliest live ID. Candidate order
-    /// within a schema may differ from the built-in engine.
+    /// instances trigger through the earliest live ID. Group products in
+    /// lexicographic schema key order. Candidate order within a schema
+    /// may differ from the built-in engine.
     ///
     /// For partial batches use [`apply_derivation_plan`] directly.
     pub fn derive(&mut self) -> Result<usize, MerosError>

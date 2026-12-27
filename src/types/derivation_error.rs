@@ -58,6 +58,12 @@ pub enum DerivationReason {
         schema: SchemaId,
         endpoints: [ObjectId; 2],
     },
+    /// An annotated schema blocked a required edge supplied later in the plan.
+    /// The product index points to the first product in the way.
+    SchemaOrder {
+        expected: SchemaId,
+        actual: SchemaId,
+    },
     /// An unknown, unannotated or out-of-order schema remained in the plan.
     UnexpectedSchema { schema: SchemaId },
     /// The write did not supply exactly two distinct input IDs.
@@ -83,6 +89,7 @@ impl fmt::Display for DerivationReason {
             Self::EndpointMismatch { .. } => "product endpoints differ from the composition",
             Self::DuplicateProduct { .. } => "product edge already present",
             Self::MissingEdge { .. } => "an edge required for closure is missing",
+            Self::SchemaOrder { .. } => "products must follow lexicographic schema order",
             Self::UnexpectedSchema { .. } => "unexpected product schema or schema order",
             Self::InputCount { .. } => "two distinct input relations required",
             Self::InvalidBindings => "each annotated role must bind exactly once",

@@ -4,9 +4,17 @@ mod reach;
 use std::collections::{BTreeMap, BTreeSet};
 
 use libmeros::composition::{
-    AlgebraicAnnotation, DeriveExt, DeriveTransactionExt, MerosError, Multiplicity, ObjectId,
-    Provenance, RoleTarget, Store,
+    AlgebraicAnnotation, DerivationReason as Reason, DerivationStage, DeriveExt,
+    DeriveTransactionExt, MerosError, Multiplicity, ObjectId, Provenance, RoleTarget, Store,
 };
+
+fn rejected(stage: DerivationStage, product_index: Option<usize>, reason: Reason) -> MerosError {
+    MerosError::InvalidDerivationPlan {
+        stage,
+        product_index,
+        reason,
+    }
+}
 
 #[derive(Debug)]
 struct Node(u32);
@@ -513,20 +521,31 @@ mod transitive_plan {
         edge(&mut store, b, c);
         edge(&mut store, c, d);
         let plan = TransitiveDeriver.plan(&store).unwrap();
-        for bad in [Existing(ab), Planned(1), Planned(2), Planned(usize::MAX)] {
+        let invalid = |reason| Err(rejected(DerivationStage::Plan, Some(1), reason));
+        for (bad, reason) in [
+            (
+                Existing(ab),
+                Reason::ReusedInput {
+                    input: Existing(ab),
+                },
+            ),
+            (Planned(1), Reason::ForwardReference { index: 1 }),
+            (Planned(2), Reason::ForwardReference { index: 2 }),
+            (
+                Planned(usize::MAX),
+                Reason::ForwardReference { index: usize::MAX },
+            ),
+        ] {
             let mut products = plan.products().to_vec();
             products[1].inputs = [Existing(ab), bad];
-            assert_eq!(
-                DerivationPlan::try_new(products),
-                Err(MerosError::InvalidDerivationPlan)
-            );
+            assert_eq!(DerivationPlan::try_new(products), invalid(reason));
         }
         let mut products = plan.products().to_vec();
         products[1].schema_key = SchemaId::new("t.other");
         products[1].inputs = [Existing(ab), Planned(0)];
         assert_eq!(
             DerivationPlan::try_new(products),
-            Err(MerosError::InvalidDerivationPlan)
+            invalid(Reason::CrossSchemaReference { index: 0 })
         );
     }
 
@@ -867,6 +886,7 @@ fn invalid_lineage_aborts_the_whole_plan() -> Result<(), MerosError> {
     annotated_schema(&mut store);
     let nodes = chain(&mut store, 4);
     let before = store.revision();
+    let edges: Vec<_> = store.relations_of(SCHEMA)?.collect();
     let mut products = TransitiveDeriver.plan(&store)?.products().to_vec();
     let partial = DerivationPlan::try_new(products[..1].to_vec())?;
     let mut tx = store.begin_transaction();
@@ -876,12 +896,17 @@ fn invalid_lineage_aborts_the_whole_plan() -> Result<(), MerosError> {
     products[1].endpoints = [nodes[3], nodes[0]];
     let plan = DerivationPlan::try_new(products)?;
     let mut tx = store.begin_transaction();
-    assert_eq!(
-        apply_derivation_plan(&mut tx, &plan),
-        Err(MerosError::InvalidDerivationPlan)
+    let error = rejected(
+        DerivationStage::Write,
+        Some(1),
+        Reason::InvalidWitness {
+            inputs: [edges[1], edges[2]],
+            endpoints: [nodes[3], nodes[0]],
+        },
     );
-    assert_eq!(tx.remove(nodes[0]), Err(MerosError::InvalidDerivationPlan));
-    assert_eq!(tx.commit(), Err(MerosError::InvalidDerivationPlan));
+    assert_eq!(apply_derivation_plan(&mut tx, &plan), Err(error.clone()));
+    assert_eq!(tx.remove(nodes[0]), Err(error.clone()));
+    assert_eq!(tx.commit(), Err(error));
     assert_eq!(store.revision(), before);
     assert_eq!(store.relations_of(SCHEMA)?.count(), 3);
     assert_eq!(store.derive()?, 3);
@@ -942,22 +967,75 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
     };
     let mut extra = good.to_vec();
     extra.push(ac.clone());
-    for bad in [
-        vec![],
-        vec![bd.clone(), ac.clone()],
-        extra,
-        wrong_rule,
-        vec![bd.clone(), ac.clone(), product([a, d], [ab, cd])],
-        vec![
-            bd.clone(),
-            ac.clone(),
-            product([a, d], [ab, Existing(next)]),
-        ],
-        vec![bd.clone(), product([a, c], [bc, ab]), ad.clone()],
-        vec![bd, product([a, c], [Existing(parallel), bc]), ad],
+    let mut unknown = good.to_vec();
+    unknown.push(DerivationProduct {
+        schema_key: "other".into(),
+        ..ac.clone()
+    });
+    let missing = |endpoints| Reason::MissingEdge {
+        schema: SCHEMA.into(),
+        endpoints,
+    };
+    for (bad, index, reason) in [
+        (vec![], None, missing([a, c])),
+        (vec![bd.clone(), ac.clone()], None, missing([a, d])),
+        (
+            extra,
+            Some(3),
+            Reason::DuplicateProduct { endpoints: [a, c] },
+        ),
+        (
+            unknown,
+            Some(3),
+            Reason::UnexpectedSchema {
+                schema: "other".into(),
+            },
+        ),
+        (wrong_rule, Some(1), Reason::RuleMismatch),
+        (
+            vec![product([c, a], [ab, bc])],
+            Some(0),
+            Reason::EndpointMismatch {
+                expected: [a, c],
+                actual: [c, a],
+            },
+        ),
+        (
+            vec![bd.clone(), ac.clone(), product([a, d], [ab, cd])],
+            Some(2),
+            Reason::DisconnectedInputs {
+                left_to: b,
+                right_from: c,
+            },
+        ),
+        (
+            vec![
+                bd.clone(),
+                ac.clone(),
+                product([a, d], [ab, Existing(next)]),
+            ],
+            Some(2),
+            Reason::InvalidInput { id: next },
+        ),
+        (
+            vec![bd.clone(), product([a, c], [bc, ab]), ad.clone()],
+            Some(1),
+            Reason::DisconnectedInputs {
+                left_to: c,
+                right_from: a,
+            },
+        ),
+        (
+            vec![bd, product([a, c], [Existing(parallel), bc]), ad],
+            Some(1),
+            Reason::InvalidInput { id: parallel },
+        ),
     ] {
         let (result, unchanged) = run(store, &bad);
-        assert_eq!(result, Err(MerosError::InvalidDerivationPlan));
+        assert_eq!(
+            result,
+            Err(rejected(DerivationStage::Closure, index, reason))
+        );
         store = unchanged;
         assert_eq!(store.revision(), before);
         assert_eq!(store.relations_of(SCHEMA)?.count(), 4);
@@ -977,9 +1055,98 @@ fn composed_derive_checks_external_closure_before_issuing_ids() -> Result<(), Me
         BTreeSet::from([first, next])
     );
     let (repeated, closed) = run(closed, &good);
-    assert_eq!(repeated, Err(MerosError::InvalidDerivationPlan));
+    assert_eq!(
+        repeated,
+        Err(rejected(
+            DerivationStage::Closure,
+            Some(0),
+            Reason::DuplicateProduct { endpoints: [b, d] }
+        ))
+    );
     let (empty, closed) = run(closed, &[]);
     assert_eq!(empty, Ok(0));
     assert_eq!(closed.revision().as_u64(), before.as_u64() + 1);
+    Ok(())
+}
+
+#[test]
+fn direct_writes_reject_before_issuing_ids_and_remember_the_first_error() -> Result<(), MerosError>
+{
+    use libmeros::composition::CodecState;
+    let mut store = base_store();
+    store.register_schema(
+        SCHEMA,
+        [SRC, DST].map(|r| (r, RoleTarget::Any, Multiplicity::ZeroOrMore)),
+    )?;
+    store.declare_algebra(SCHEMA, annotation())?;
+    let [a, b, c] = [1, 2, 3].map(|i| node(&mut store, i));
+    let ab = edge(&mut store, a, b);
+    let bc = edge(&mut store, b, c);
+    let before = (store.revision(), store.next_id_raw());
+    let reversed = AlgebraicAnnotation::Transitive {
+        r_from: DST.into(),
+        r_to: SRC.into(),
+    };
+    let bad = |reason| rejected(DerivationStage::Write, None, reason);
+    let ac = [(SRC, a), (DST, c)];
+    let valid = BTreeSet::from([ab, bc]);
+    for (bindings, rule, inputs, error) in [
+        (
+            &[("unknown", a)][..],
+            reversed.clone(),
+            BTreeSet::new(),
+            MerosError::UnknownRole {
+                schema: SCHEMA.into(),
+                role: "unknown".into(),
+            },
+        ),
+        (&ac, reversed, BTreeSet::new(), bad(Reason::RuleMismatch)),
+        (
+            &ac,
+            annotation(),
+            [a].into(),
+            bad(Reason::InputCount { actual: 1 }),
+        ),
+        (
+            &ac,
+            annotation(),
+            [a, ab, bc].into(),
+            bad(Reason::InputCount { actual: 3 }),
+        ),
+        (
+            &ac[..1],
+            annotation(),
+            valid.clone(),
+            bad(Reason::InvalidBindings),
+        ),
+        (
+            &ac,
+            annotation(),
+            [ab, a].into(),
+            bad(Reason::InvalidInput { id: a }),
+        ),
+        (
+            &[(SRC, c), (DST, a)],
+            annotation(),
+            valid.clone(),
+            bad(Reason::InvalidWitness {
+                inputs: [ab, bc],
+                endpoints: [c, a],
+            }),
+        ),
+    ] {
+        let mut tx = store.begin_transaction();
+        assert_eq!(
+            tx.insert_derived_relation(SCHEMA, bindings, rule, inputs),
+            Err(error.clone())
+        );
+        assert_eq!(
+            tx.insert_derived_relation(SCHEMA, &ac, annotation(), valid.clone()),
+            Err(error.clone())
+        );
+        assert_eq!(tx.commit(), Err(error));
+        assert_eq!((store.revision(), store.next_id_raw()), before);
+        assert!(store.codec_lineages().is_empty());
+    }
     Ok(())
 }

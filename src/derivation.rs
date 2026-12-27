@@ -7,7 +7,9 @@ use alloc::{
 };
 
 use crate::schema::{AlgebraicAnnotation, SchemaDef};
-use crate::types::{MerosError, ObjectId, Revision, SchemaId};
+use crate::types::{
+    DerivationReason as Reason, DerivationStage, MerosError, ObjectId, Revision, SchemaId,
+};
 
 // An eligible fact has exactly one endpoint per annotated role, in either storage order.
 pub(crate) fn endpoints<'a>(
@@ -116,14 +118,24 @@ impl DerivationPlan {
     /// any product can be applied. Existing IDs belong to the planning view.
     pub fn try_new(products: Vec<DerivationProduct>) -> Result<Self, MerosError> {
         for (i, product) in products.iter().enumerate() {
+            let reject = |reason| MerosError::InvalidDerivationPlan {
+                stage: DerivationStage::Plan,
+                product_index: Some(i),
+                reason,
+            };
             if product.inputs[0] == product.inputs[1] {
-                return Err(MerosError::InvalidDerivationPlan);
+                return Err(reject(Reason::ReusedInput {
+                    input: product.inputs[0],
+                }));
             }
             for input in product.inputs {
-                if let DerivationInput::Planned(j) = input
-                    && (j >= i || products[j].schema_key != product.schema_key)
-                {
-                    return Err(MerosError::InvalidDerivationPlan);
+                if let DerivationInput::Planned(index) = input {
+                    if index >= i {
+                        return Err(reject(Reason::ForwardReference { index }));
+                    }
+                    if products[index].schema_key != product.schema_key {
+                        return Err(reject(Reason::CrossSchemaReference { index }));
+                    }
                 }
             }
         }
@@ -136,8 +148,12 @@ impl DerivationPlan {
         &self,
         store: &R,
     ) -> Result<(), MerosError> {
-        use MerosError::InvalidDerivationPlan;
-        let mut pending = self.products.iter().peekable();
+        let reject = |product_index, reason| MerosError::InvalidDerivationPlan {
+            stage: DerivationStage::Closure,
+            product_index,
+            reason,
+        };
+        let mut pending = self.products.iter().enumerate().peekable();
         for key in sorted_schemas(store) {
             let schema = store
                 .derivation_schema(&key)
@@ -160,19 +176,35 @@ impl DerivationPlan {
 
             // try_new ensures each Planned reference is earlier and in this schema.
             let resolve = |input| match input {
-                DerivationInput::Existing(id) => existing.get(&id).copied(),
-                DerivationInput::Planned(i) => Some(self.products[i].endpoints),
+                DerivationInput::Existing(id) => existing
+                    .get(&id)
+                    .copied()
+                    .ok_or(Reason::InvalidInput { id }),
+                DerivationInput::Planned(i) => Ok(self.products[i].endpoints),
             };
-            while let Some(p) = pending.next_if(|p| p.schema_key.as_str() == key) {
-                let [Some([a, b]), Some([c, d])] = p.inputs.map(resolve) else {
-                    return Err(InvalidDerivationPlan);
-                };
-                if &p.rule != rule
-                    || b != c
-                    || p.endpoints != [a, d]
-                    || !rows.entry(a).or_default().insert(d)
-                {
-                    return Err(InvalidDerivationPlan);
+            while let Some((index, p)) = pending.next_if(|(_, p)| p.schema_key.as_str() == key) {
+                let invalid = |reason| reject(Some(index), reason);
+                let [a, b] = resolve(p.inputs[0]).map_err(invalid)?;
+                let [c, d] = resolve(p.inputs[1]).map_err(invalid)?;
+                if &p.rule != rule {
+                    return Err(invalid(Reason::RuleMismatch));
+                }
+                if b != c {
+                    return Err(invalid(Reason::DisconnectedInputs {
+                        left_to: b,
+                        right_from: c,
+                    }));
+                }
+                if p.endpoints != [a, d] {
+                    return Err(invalid(Reason::EndpointMismatch {
+                        expected: [a, d],
+                        actual: p.endpoints,
+                    }));
+                }
+                if !rows.entry(a).or_default().insert(d) {
+                    return Err(invalid(Reason::DuplicateProduct {
+                        endpoints: p.endpoints,
+                    }));
                 }
             }
 
@@ -181,14 +213,27 @@ impl DerivationPlan {
             for &[a, b] in existing.values() {
                 if let Some(row) = rows.get(&b)
                     && !row.is_subset(&rows[&a])
+                    // Scan for a witness only after the subset fast path failed.
+                    && let Some(&to) = row.difference(&rows[&a]).next()
                 {
-                    return Err(InvalidDerivationPlan);
+                    return Err(reject(
+                        None,
+                        Reason::MissingEdge {
+                            schema: SchemaId::new(&key),
+                            endpoints: [a, to],
+                        },
+                    ));
                 }
             }
         }
         // Unknown, unannotated or out-of-order schema.
-        if pending.next().is_some() {
-            return Err(InvalidDerivationPlan);
+        if let Some((index, p)) = pending.next() {
+            return Err(reject(
+                Some(index),
+                Reason::UnexpectedSchema {
+                    schema: p.schema_key.clone(),
+                },
+            ));
         }
         Ok(())
     }

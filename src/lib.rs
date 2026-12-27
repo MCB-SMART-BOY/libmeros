@@ -27,7 +27,8 @@ mod transitive;
 mod types;
 
 pub use composition::{
-    AlgebraicAnnotation, BoundStore, CodecError, CodecRegistry, DeriveExt, DeriveTransactionExt,
-    MerosError, Multiplicity, ObjectId, ObjectRef, Provenance, RelationId, Revision, RoleJoinExt,
-    RoleTarget, SchemaId, ScopeId, ScopeView, Store, StoreId, Transaction, TypeKey,
+    ActualType, AlgebraicAnnotation, AnnotationReason, BoundStore, CodecError, CodecRegistry,
+    DerivationReason, DerivationStage, DeriveExt, DeriveTransactionExt, MerosError, Multiplicity,
+    ObjectId, ObjectRef, Provenance, RelationId, Revision, RoleJoinExt, RoleTarget, SchemaId,
+    ScopeId, ScopeView, Store, StoreId, Transaction, TypeKey,
 };

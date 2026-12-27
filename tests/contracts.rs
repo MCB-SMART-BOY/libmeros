@@ -1,6 +1,6 @@
 //! Public invariants across object kinds, roles, instance identity and query views.
 use libmeros::{
-    AlgebraicAnnotation, MerosError as Error,
+    ActualType, AlgebraicAnnotation, AnnotationReason, MerosError as Error,
     Multiplicity::*,
     ObjectId as Id,
     Provenance::{Declared, Observed},
@@ -92,8 +92,8 @@ fn payload_error_priority_and_identity() -> Result<(), Error> {
         Err(Error::TypeMismatch {
             object: x,
             role: None,
-            expected: "signed".into(),
-            actual: Some("byte".into())
+            expected: Data("signed".into()),
+            actual: ActualType::Data(Some("byte".into()))
         })
     );
     assert_eq!(db.get::<u8>(ghost()), Err(Error::NotFound(ghost())));
@@ -139,6 +139,13 @@ fn role_domains_cover_data_groups_and_specific_instances() -> Result<(), Error> 
         assert_eq!(db.is_relation(id), id == r || id == s);
         assert_eq!(db.is_scope(id), id == g);
     }
+    let actual = [
+        ActualType::Data(Some("byte".into())),
+        ActualType::Data(Some("flag".into())),
+        ActualType::Scope,
+        ActualType::Relation(Some("first".into())),
+        ActualType::Relation(Some("second".into())),
+    ];
     // Truth table follows the object order below.
     for (name, target, allowed) in [
         ("all", Any, 0b11111),
@@ -147,7 +154,7 @@ fn role_domains_cover_data_groups_and_specific_instances() -> Result<(), Error> 
         ("link", AnyRelation, 0b11000),
         ("review", RelationOf(schema), 0b01000),
     ] {
-        db.register_schema(name, [("arg", target, ExactlyOne)])?;
+        db.register_schema(name, [("arg", target.clone(), ExactlyOne)])?;
         for (i, obj) in [x, y, g, r, s].into_iter().enumerate() {
             let before = db.revision().as_u64();
             let result = db.insert_relation(name, &[("arg", obj)], Declared);
@@ -158,8 +165,14 @@ fn role_domains_cover_data_groups_and_specific_instances() -> Result<(), Error> 
                 assert_eq!(db.as_relation(id).unwrap().object_id(), id);
                 assert!(db.involving_role(name, "arg", obj)?.eq([id]));
             } else {
-                assert!(
-                    matches!(result,Err(Error::TypeMismatch{object,role:Some(role),..}) if object==obj && role=="arg")
+                assert_eq!(
+                    result,
+                    Err(Error::TypeMismatch {
+                        object: obj,
+                        role: Some("arg".into()),
+                        expected: target.clone(),
+                        actual: actual[i].clone(),
+                    })
                 );
                 assert!(db.involving(name, obj)?.next().is_none());
             }
@@ -204,7 +217,7 @@ fn binding_count_is_an_interval_and_repetition_is_not_a_second_value() -> Result
                     result,
                     Err(Error::MultiplicityViolation {schema: key, role, expected, actual})
                         if key == schema && role == "item" && actual == count
-                            && !expected.is_empty() && expected == rule.to_string()
+                            && expected == rule
                 ));
             }
         }
@@ -356,9 +369,8 @@ fn annotation_validates_names_before_structure_and_never_overwrites() -> Result<
         db.register_schema(name, all.into_iter().take(n))?;
         assert!(db.schema(name).unwrap().algebra().is_none());
     }
-    // Name checks precede structure and duplicate declarations. Compare the
-    // reasons against isolated failures instead of freezing the wording.
-    let reason = |db: &mut Store, name: &str, from: &str, to: &str| -> &'static str {
+    // Name checks precede structure and duplicate declarations.
+    let reason = |db: &mut Store, name: &str, from: &str, to: &str| {
         let rev = db.revision();
         let err = db.declare_algebra(name, transitive(from, to)).unwrap_err();
         assert_eq!(db.revision(), rev);
@@ -375,7 +387,6 @@ fn annotation_validates_names_before_structure_and_never_overwrites() -> Result<
             (schema.as_str(), r_from.as_str(), r_to.as_str()),
             (name, from, to)
         );
-        assert!(!reason.is_empty());
         reason
     };
     let repeated = reason(&mut db, "two", "a", "a");
@@ -385,10 +396,9 @@ fn annotation_validates_names_before_structure_and_never_overwrites() -> Result<
     let rev = db.revision();
     let already = reason(&mut db, "two", "b", "a");
     assert_eq!(reason(&mut db, "two", "b", "b"), already);
-    assert_eq!(
-        std::collections::BTreeSet::from([repeated, arity, already]).len(),
-        3
-    );
+    assert_eq!(already, AnnotationReason::AlreadyAnnotated);
+    assert_eq!(repeated, AnnotationReason::RepeatedRole);
+    assert_eq!(arity, AnnotationReason::RoleCount { actual: 3 });
     for name in ["one", "two", "three"] {
         for (from, missing) in [("a", "bad"), ("x", "x")] {
             assert_eq!(

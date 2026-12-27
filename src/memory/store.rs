@@ -21,7 +21,9 @@ use crate::object::TypeRegistry;
 use crate::provenance::Provenance;
 use crate::query::StoreSnapshot;
 use crate::schema::{AlgebraicAnnotation, Multiplicity, RoleSpec, RoleTarget, SchemaDef};
-use crate::types::{MerosError, ObjectId, RelationId, Revision, SchemaId, ScopeId};
+use crate::types::{
+    ActualType, AnnotationReason, MerosError, ObjectId, RelationId, Revision, SchemaId, ScopeId,
+};
 
 /// The single-owner in-memory state of a Meros environment: objects, scopes,
 /// relation instances, and the type and schema registries.
@@ -319,26 +321,22 @@ impl Store {
             }
         }
         // Structural checks in the frozen enumeration order of 裁决 3.
-        let incompatible = |reason: &'static str| MerosError::IncompatibleAnnotation {
+        let incompatible = |reason| MerosError::IncompatibleAnnotation {
             schema: key.to_owned(),
             r_from: r_from.to_string(),
             r_to: r_to.to_string(),
             reason,
         };
         if def.algebra().is_some() {
-            return Err(incompatible(
-                "schema already carries an algebraic annotation",
-            ));
+            return Err(incompatible(AnnotationReason::AlreadyAnnotated));
         }
         if r_from == r_to {
-            return Err(incompatible(
-                "annotation names the same role twice; the two roles must be distinct",
-            ));
+            return Err(incompatible(AnnotationReason::RepeatedRole));
         }
         if def.roles().len() != 2 {
-            return Err(incompatible(
-                "Transitive requires a schema declaring exactly two distinct roles",
-            ));
+            return Err(incompatible(AnnotationReason::RoleCount {
+                actual: def.roles().len(),
+            }));
         }
         self.require_revision_headroom();
         if let Some(def) = self.schemas.get_mut(key) {
@@ -423,8 +421,8 @@ impl Store {
             return Err(MerosError::TypeMismatch {
                 object: id,
                 role: None,
-                expected: expected.to_string(),
-                actual: Some(key.to_string()),
+                expected: RoleTarget::Data(expected.clone()),
+                actual: ActualType::Data(Some(key.clone())),
             });
         }
         // The registry bijection makes this cast total in practice; the
@@ -434,8 +432,8 @@ impl Store {
             .ok_or_else(|| MerosError::TypeMismatch {
                 object: id,
                 role: None,
-                expected: expected.to_string(),
-                actual: Some(key.to_string()),
+                expected: RoleTarget::Data(expected.clone()),
+                actual: ActualType::Data(Some(key.clone())),
             })
     }
 
@@ -505,8 +503,8 @@ impl Store {
             return Err(MerosError::TypeMismatch {
                 object: id,
                 role: None,
-                expected: expected.to_string(),
-                actual: Some(object_key.to_string()),
+                expected: RoleTarget::Data(expected.clone()),
+                actual: ActualType::Data(Some(object_key.clone())),
             });
         }
         // The checks above prove this record is a data object carrying T's

@@ -188,6 +188,21 @@ fn namespaces_reject_wrong_sources_and_dangling_references() -> Result {
     assert_eq!(StoreId::new(""), Err(CodecError::EmptyStoreId));
     let (a, b) = (StoreId::new("a")?, StoreId::new("b")?);
     let reg = CodecRegistry::new();
+    // Local fields remain exact, even when the namespace is hidden in Display.
+    for error in [
+        CodecError::SameStoreId(a.clone()),
+        CodecError::StoreIdMismatch {
+            expected: a.clone(),
+            actual: b.clone(),
+        },
+        CodecError::ForeignReference {
+            expected: a.clone(),
+            actual: b.clone(),
+        },
+    ] {
+        let text = error.to_string();
+        assert!(!text.contains(&format!("{a:?}")) && !text.contains(&format!("{b:?}")));
+    }
     assert_eq!(a.as_bytes(), b"a");
     let mut db = BoundStore::new(a.clone());
     let scope = db.create_scope([], Declared)?.object_id();
@@ -268,7 +283,9 @@ fn bindings_are_required_even_when_unused_and_payload_errors_are_exact() -> Resu
         |_| Ok(vec![]),
         |_| Err(CodecError::Payload("fault".into())),
     )?;
-    assert_eq!(decode_error(&broken), CodecError::Payload("fault".into()));
+    let err = decode_error(&broken);
+    assert_eq!(err, CodecError::Payload("fault".into()));
+    assert!(!err.to_string().contains("fault"));
     Ok(())
 }
 
@@ -285,5 +302,35 @@ fn export_requires_settled_static_data() -> Result {
     tx.create_scope([], Declared)?;
     std::mem::forget(tx);
     assert_eq!(db.export(&reg), Err(CodecError::TransactionActive));
+    Ok(())
+}
+
+#[test]
+fn recovery_exposes_the_typed_semantic_cause() -> Result {
+    use std::error::Error;
+    let id = StoreId::new("test")?;
+    let mut db = BoundStore::new(id.clone());
+    let codecs = CodecRegistry::new();
+    let a = db.create_scope([], Declared)?.object_id();
+    let b = db.create_scope([], Declared)?.object_id();
+    db.register_schema("edge", ["left", "next"].map(|r| (r, Any, ExactlyOne)))?;
+    db.insert_relation("edge", &[("left", a), ("next", b)], Declared)?;
+    let mut bytes = db.export(&codecs)?;
+    // Redirect only the last binding, preserving the schema and both live targets.
+    let offset = bytes.windows(4).rposition(|v| v == b"next").unwrap();
+    bytes[offset..offset + 4].copy_from_slice(b"left");
+    let error = BoundStore::recover(&bytes, &id, &codecs).unwrap_err();
+    let cause = MerosError::MultiplicityViolation {
+        schema: "edge".into(),
+        role: "left".into(),
+        expected: ExactlyOne,
+        actual: 2,
+    };
+    assert_eq!(
+        error.source().and_then(|s| s.downcast_ref::<MerosError>()),
+        Some(&cause)
+    );
+    assert_eq!(error, CodecError::Semantic(cause));
+    assert!(CodecError::Truncated.source().is_none());
     Ok(())
 }

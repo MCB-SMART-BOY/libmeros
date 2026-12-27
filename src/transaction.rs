@@ -56,6 +56,19 @@ pub trait TransactionWrite: StoreRead {
         bindings: &[(&str, ObjectId)],
         rule: AlgebraicAnnotation,
         inputs: BTreeSet<ObjectId>,
+    ) -> Result<RelationId, MerosError> {
+        self.insert_derived_relation_at(schema_key, bindings, rule, inputs, None)
+    }
+    /// Insert a derived product, retaining its zero-based plan index when
+    /// supplied. Record it in the first write rejection before aborting so
+    /// subsequent operations and commit return the same evidence.
+    fn insert_derived_relation_at(
+        &mut self,
+        schema_key: &str,
+        bindings: &[(&str, ObjectId)],
+        rule: AlgebraicAnnotation,
+        inputs: BTreeSet<ObjectId>,
+        product_index: Option<usize>,
     ) -> Result<RelationId, MerosError>;
     /// Transactional object removal.
     fn remove(&mut self, id: ObjectId) -> Result<(), MerosError>;
@@ -125,7 +138,7 @@ impl<T: TransactionalStore + ?Sized> TransactionCoordinator for T {}
 /// Apply to the same state used for planning, before any intervening writes.
 /// Inputs referring to earlier planned products are resolved to the ids issued
 /// by this application in order. Each product and its lineage are written
-/// through [`TransactionWrite::insert_derived_relation`], so a failure aborts
+/// through [`TransactionWrite::insert_derived_relation_at`], so a failure aborts
 /// the whole transaction and leaves no product or lineage residue.
 pub fn apply_derivation_plan<T: TransactionWrite>(
     transaction: &mut T,
@@ -133,18 +146,19 @@ pub fn apply_derivation_plan<T: TransactionWrite>(
 ) -> Result<usize, MerosError> {
     transaction.check_write()?;
     let mut produced: Vec<ObjectId> = Vec::with_capacity(plan.len());
-    for product in plan.products() {
+    for (index, product) in plan.products().iter().enumerate() {
         let inputs = product.inputs.map(|input| match input {
             DerivationInput::Existing(id) => id,
             // DerivationPlan::try_new only accepts backward references.
             DerivationInput::Planned(index) => produced[index],
         });
         let bindings = product.binding_refs();
-        let id = transaction.insert_derived_relation(
+        let id = transaction.insert_derived_relation_at(
             product.schema_key.as_str(),
             &bindings,
             product.rule.clone(),
             BTreeSet::from(inputs),
+            Some(index),
         )?;
         produced.push(id.object_id());
     }

@@ -1,16 +1,54 @@
 //! Error type for all fallible core operations.
 
 use alloc::{
-    format,
     string::{String, ToString},
     vec::Vec,
 };
 use core::fmt;
 
-use crate::types::id::ObjectId;
+use crate::schema::{Multiplicity, RoleTarget};
+use crate::types::{DerivationReason, DerivationStage, ObjectId, SchemaId, TypeKey};
 
-/// Every failure mode of the core API. Each variant corresponds to a checked,
-/// tested contract in `tests/contracts.rs`; no variant is decorative.
+/// Observed object kind and key, when the backend supplies one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActualType {
+    Data(Option<TypeKey>),
+    Scope,
+    Relation(Option<SchemaId>),
+}
+
+impl fmt::Display for ActualType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Data(Some(key)) => write!(f, "data of type '{key}'"),
+            Self::Data(None) => f.write_str("data with unspecified type"),
+            Self::Scope => f.write_str("a scope"),
+            Self::Relation(Some(schema)) => write!(f, "an instance of schema '{schema}'"),
+            Self::Relation(None) => f.write_str("a relation with unspecified schema"),
+        }
+    }
+}
+
+/// Structural reason for rejecting a transitive annotation, after name checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationReason {
+    AlreadyAnnotated,
+    RepeatedRole,
+    RoleCount { actual: usize },
+}
+
+impl fmt::Display for AnnotationReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyAnnotated => f.write_str("schema already carries an annotation"),
+            Self::RepeatedRole => f.write_str("annotation names the same role twice"),
+            Self::RoleCount { actual } => write!(f, "expected exactly two roles, found {actual}"),
+        }
+    }
+}
+
+/// Domain errors returned by core operations. Keys, IDs and type names
+/// belong to the local store. Do not forward diagnostics to untrusted peers.
 ///
 /// The enum is `#[non_exhaustive]`: matching it outside this crate requires a
 /// wildcard arm, so new failure modes are additive, not breaking. All payloads
@@ -39,13 +77,12 @@ pub enum MerosError {
     /// Relation-instance access was requested for an object that is not a relation.
     NotARelation(ObjectId),
     /// The bound object's kind or registered type key differs from what the
-    /// role requires. `role` is `None` when the violation was caught by a
-    /// schema-level check rather than a specific binding.
+    /// role or typed operation requires. `role` is `None` outside a binding check.
     TypeMismatch {
         object: ObjectId,
         role: Option<String>,
-        expected: String,
-        actual: Option<String>,
+        expected: RoleTarget,
+        actual: ActualType,
     },
     /// No type key is registered for the requested Rust type.
     UnregisteredType(String),
@@ -80,7 +117,7 @@ pub enum MerosError {
         schema: String,
         r_from: String,
         r_to: String,
-        reason: &'static str,
+        reason: AnnotationReason,
     },
     /// The same `(role, object)` pair is bound twice in one instance; Set
     /// semantics admit each pair at most once and reject repeats at write
@@ -92,7 +129,7 @@ pub enum MerosError {
     MultiplicityViolation {
         schema: String,
         role: String,
-        expected: &'static str,
+        expected: Multiplicity,
         actual: usize,
     },
     /// Removal was refused because other structures reference the object.
@@ -105,7 +142,12 @@ pub enum MerosError {
     /// A registration key or role name is empty.
     EmptyKey(&'static str),
     /// Invalid derivation inputs or a plan that fails the requested closure contract.
-    InvalidDerivationPlan,
+    InvalidDerivationPlan {
+        stage: DerivationStage,
+        /// Zero-based within the plan. Absent for missing edges and direct writes.
+        product_index: Option<usize>,
+        reason: DerivationReason,
+    },
     /// A checked reservation failed before the write was applied. The purpose
     /// of the allocation can be recorded and replayed without allocating.
     AllocationFailed(&'static str),
@@ -134,22 +176,11 @@ impl fmt::Display for MerosError {
                 expected,
                 actual,
             } => {
-                let role = match role {
-                    Some(role) => format!(" of role '{role}'"),
-                    None => String::new(),
-                };
-                match actual {
-                    Some(actual) => write!(
-                        f,
-                        "object {object}{role}: type mismatch, expected '{expected}', \
-                         found '{actual}'"
-                    ),
-                    None => write!(
-                        f,
-                        "object {object}{role}: expected data type '{expected}', \
-                         but the object is a scope or relation without a data type"
-                    ),
+                write!(f, "object {object}")?;
+                if let Some(role) = role {
+                    write!(f, " of role '{role}'")?;
                 }
+                write!(f, " expected {expected}, found {actual}")
             }
             Self::UnregisteredType(name) => {
                 write!(f, "rust type '{name}' has no registered type key")
@@ -223,7 +254,17 @@ impl fmt::Display for MerosError {
                 write!(f, "schema '{key}' declares no roles")
             }
             Self::EmptyKey(what) => write!(f, "{what} must not be empty"),
-            Self::InvalidDerivationPlan => f.write_str("invalid derivation plan or trigger inputs"),
+            Self::InvalidDerivationPlan {
+                stage,
+                product_index,
+                reason,
+            } => {
+                write!(f, "derivation rejected during {stage}")?;
+                if let Some(index) = product_index {
+                    write!(f, " at product index {index}")?;
+                }
+                write!(f, ": {reason}")
+            }
             Self::AllocationFailed(purpose) => write!(f, "allocation failed for {purpose}"),
         }
     }
@@ -266,8 +307,8 @@ mod tests {
         let message = MerosError::TypeMismatch {
             object: id,
             role: Some("actor".into()),
-            expected: "person".into(),
-            actual: Some("group".into()),
+            expected: RoleTarget::Data("person".into()),
+            actual: ActualType::Data(Some("group".into())),
         }
         .to_string();
         assert!(has_id(&message, id));

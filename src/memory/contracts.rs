@@ -246,14 +246,22 @@ impl TransactionWrite for Transaction<'_> {
     ) -> Result<RelationId, MerosError> {
         Transaction::insert_relation(self, schema_key, bindings, provenance)
     }
-    fn insert_derived_relation(
+    fn insert_derived_relation_at(
         &mut self,
         schema_key: &str,
         bindings: &[(&str, ObjectId)],
         rule: crate::schema::AlgebraicAnnotation,
         inputs: BTreeSet<ObjectId>,
+        product_index: Option<usize>,
     ) -> Result<RelationId, MerosError> {
-        Transaction::insert_derived_relation(self, schema_key, bindings, rule, inputs)
+        Transaction::insert_derived_relation_at(
+            self,
+            schema_key,
+            bindings,
+            rule,
+            inputs,
+            product_index,
+        )
     }
     fn remove(&mut self, id: ObjectId) -> Result<(), MerosError> {
         Transaction::remove(self, id)

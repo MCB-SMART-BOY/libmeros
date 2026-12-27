@@ -3,7 +3,6 @@
 use alloc::{
     borrow::ToOwned,
     collections::{BTreeMap, BTreeSet},
-    format,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
@@ -11,7 +10,7 @@ use alloc::{
 use core::fmt;
 
 use crate::object::{ObjectKind, ObjectLookup};
-use crate::types::{MerosError, ObjectId, SchemaId, TypeKey};
+use crate::types::{ActualType, MerosError, ObjectId, SchemaId, TypeKey};
 
 /// How many bindings a role accepts. Covers cardinality and optionality
 /// without combinatorial flags (see `specs/relation-semantics.md`).
@@ -55,7 +54,7 @@ impl fmt::Display for Multiplicity {
 
 /// What a role's bindings must be. The target is part of the schema contract:
 /// a binding that violates it is rejected at insert time.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoleTarget {
     /// Any object of any kind — data objects, scopes, and relation instances
     /// alike (heterogeneous participation, relations referencing relations).
@@ -71,20 +70,19 @@ pub enum RoleTarget {
     RelationOf(SchemaId),
 }
 
-impl RoleTarget {
-    /// Human-readable description of the requirement, for error messages.
-    fn description(&self) -> String {
+impl fmt::Display for RoleTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Any => "any object".to_owned(),
-            Self::Data(key) => format!("a data object of type '{}'", key.as_str()),
-            Self::AnyScope => "a scope object".to_owned(),
-            Self::AnyRelation => "a relation instance".to_owned(),
-            Self::RelationOf(id) => {
-                format!("an instance of schema '{}'", id.as_str())
-            }
+            Self::Any => f.write_str("any object"),
+            Self::Data(key) => write!(f, "data of type '{key}'"),
+            Self::AnyScope => f.write_str("a scope"),
+            Self::AnyRelation => f.write_str("a relation instance"),
+            Self::RelationOf(id) => write!(f, "an instance of schema '{id}'"),
         }
     }
+}
 
+impl RoleTarget {
     /// Check one bound object against this target through the object-lookup contract.
     pub fn check(
         &self,
@@ -95,38 +93,40 @@ impl RoleTarget {
         let kind = objects
             .object_kind(object)
             .ok_or(MerosError::NotFound(object))?;
-        let ok = match self {
-            Self::Any => true,
-            Self::Data(key) => {
-                kind == ObjectKind::Data && objects.object_type_key(object) == Some(key.as_str())
+        if matches!(
+            (self, kind),
+            (Self::Any, _)
+                | (Self::AnyScope, ObjectKind::Scope)
+                | (Self::AnyRelation, ObjectKind::Relation)
+        ) {
+            return Ok(());
+        }
+        // Read a key at most once. Only own it on the error path.
+        let actual = match kind {
+            ObjectKind::Data => {
+                let key = objects.object_type_key(object);
+                if matches!(self, Self::Data(required) if Some(required.as_str()) == key) {
+                    return Ok(());
+                }
+                ActualType::Data(key.map(TypeKey::new))
             }
-            Self::AnyScope => kind == ObjectKind::Scope,
-            Self::AnyRelation => kind == ObjectKind::Relation,
-            Self::RelationOf(target) => {
-                kind == ObjectKind::Relation
-                    && objects.relation_schema(object) == Some(target.as_str())
-                    && schemas.contains_key(target.as_str())
+            ObjectKind::Scope => ActualType::Scope,
+            ObjectKind::Relation => {
+                let key = objects.relation_schema(object);
+                if matches!(self, Self::RelationOf(target) if Some(target.as_str()) == key
+                    && schemas.contains_key(target.as_str()))
+                {
+                    return Ok(());
+                }
+                ActualType::Relation(key.map(SchemaId::new))
             }
         };
-        if ok {
-            Ok(())
-        } else {
-            Err(MerosError::TypeMismatch {
-                object,
-                role: None,
-                expected: self.description(),
-                actual: Some(kind_description(kind).to_owned()),
-            })
-        }
-    }
-}
-
-/// Short description of an object kind, for error messages.
-fn kind_description(kind: ObjectKind) -> &'static str {
-    match kind {
-        ObjectKind::Data => "data object",
-        ObjectKind::Scope => "scope",
-        ObjectKind::Relation => "relation instance",
+        Err(MerosError::TypeMismatch {
+            object,
+            role: None,
+            expected: self.clone(),
+            actual,
+        })
     }
 }
 
@@ -292,23 +292,14 @@ impl SchemaDef {
                 })?;
             // Target check first: a binding that is not even of the required
             // kind must not be type-checked against a payload it does not have.
-            spec.target.check(object, objects, schemas).map_err(|err| {
-                let MerosError::TypeMismatch {
-                    object,
-                    expected,
-                    actual,
-                    ..
-                } = err
-                else {
-                    return err;
-                };
-                MerosError::TypeMismatch {
-                    object,
-                    role: Some(role.to_owned()),
-                    expected,
-                    actual,
-                }
-            })?;
+            spec.target
+                .check(object, objects, schemas)
+                .map_err(|mut err| {
+                    if let MerosError::TypeMismatch { role: name, .. } = &mut err {
+                        *name = Some(role.to_owned());
+                    }
+                    err
+                })?;
             // Set semantics: a (role, object) pair occurs at most once per
             // instance; a repeat is rejected here rather than silently
             // deduplicated (specs/relation-semantics.md).
@@ -348,7 +339,7 @@ impl SchemaDef {
                         MerosError::MultiplicityViolation {
                             schema: self.key.to_string(),
                             role: spec.name.to_string(),
-                            expected: spec.multiplicity.description(),
+                            expected: spec.multiplicity,
                             actual: count,
                         }
                     },

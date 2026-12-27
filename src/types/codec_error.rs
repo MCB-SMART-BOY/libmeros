@@ -62,7 +62,8 @@ pub enum CodecError {
     MissingPayloadCodec(String),
     /// The persisted payload version is not supported by the registered codec.
     UnsupportedPayloadVersion { type_key: String, version: u32 },
-    /// A payload encoder/decoder failed.
+    /// A payload encoder/decoder failed. The host message may contain private
+    /// data and is retained for trusted inspection only (including Debug).
     Payload(String),
     /// The encoder received a payload whose Rust type did not match the
     /// registered codec type.
@@ -117,11 +118,9 @@ impl fmt::Display for CodecError {
                 f,
                 "persisted {counter} has no writable headroom (u64::MAX is not restorable)"
             ),
-            Self::ForeignReference { expected, actual } => write!(
-                f,
-                "object reference belongs to store {:?}, expected {:?}",
-                actual, expected
-            ),
+            Self::ForeignReference { .. } => {
+                f.write_str("object reference belongs to another store")
+            }
             Self::UnknownReferencedObject(id) => {
                 write!(f, "referenced object {id} is not alive in this store")
             }
@@ -133,16 +132,10 @@ impl fmt::Display for CodecError {
             Self::TrailingBytes => f.write_str("CSR stream has trailing bytes"),
             Self::InvalidUtf8 => f.write_str("CSR string is not valid UTF-8"),
             Self::UnknownTag { kind, tag } => write!(f, "unknown {kind} tag {tag}"),
-            Self::StoreIdMismatch { expected, actual } => write!(
-                f,
-                "store id mismatch: expected {:?}, CSR records {:?}",
-                expected, actual
-            ),
-            Self::SameStoreId(id) => write!(
-                f,
-                "clone/import requires a new store id distinct from {:?}",
-                id
-            ),
+            Self::StoreIdMismatch { .. } => {
+                f.write_str("store id does not match the CSR namespace")
+            }
+            Self::SameStoreId(_) => f.write_str("clone/import requires a different store id"),
             Self::TransactionActive => {
                 f.write_str("cannot exchange a store with an active or unsettled transaction")
             }
@@ -160,7 +153,7 @@ impl fmt::Display for CodecError {
                 f,
                 "payload version {version} for type key '{type_key}' is not supported"
             ),
-            Self::Payload(message) => write!(f, "payload codec error: {message}"),
+            Self::Payload(_) => f.write_str("payload codec error"),
             Self::PayloadTypeMismatch { type_key } => {
                 write!(f, "payload type does not match codec for '{type_key}'")
             }
@@ -192,4 +185,11 @@ impl fmt::Display for CodecError {
     }
 }
 
-impl core::error::Error for CodecError {}
+impl core::error::Error for CodecError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Semantic(error) => Some(error),
+            _ => None,
+        }
+    }
+}

@@ -19,7 +19,9 @@ use crate::derivation::{Lineage, composes, endpoints};
 use crate::memory::object::ObjectData;
 use crate::memory::store::Store;
 use crate::provenance::Provenance;
-use crate::types::{MerosError, ObjectId, RelationId, ScopeId};
+use crate::types::{
+    DerivationReason as Reason, DerivationStage, MerosError, ObjectId, RelationId, ScopeId,
+};
 
 /// One inverse operation over the two mutable layers of a store: object
 /// records and secondary index keys. Each entry captures exactly what its
@@ -372,6 +374,17 @@ impl<'a> Transaction<'a> {
         rule: crate::schema::AlgebraicAnnotation,
         inputs: BTreeSet<ObjectId>,
     ) -> Result<RelationId, MerosError> {
+        self.insert_derived_relation_at(schema_key, bindings, rule, inputs, None)
+    }
+
+    pub(super) fn insert_derived_relation_at(
+        &mut self,
+        schema_key: &str,
+        bindings: &[(&str, ObjectId)],
+        rule: crate::schema::AlgebraicAnnotation,
+        inputs: BTreeSet<ObjectId>,
+        product_index: Option<usize>,
+    ) -> Result<RelationId, MerosError> {
         self.ensure_writable()?;
         let produced_at = self.store.revision().after_one_advance();
         match self.store.insert_relation_inner(
@@ -380,7 +393,7 @@ impl<'a> Transaction<'a> {
             Provenance::Derived,
             |store, schema| {
                 let trigger = |id| {
-                    let ObjectData::Relation(fact) = store.objects.get(id)? else {
+                    let ObjectData::Relation(fact) = store.objects.get(&id)? else {
                         return None;
                     };
                     if fact.schema_key.as_ref() != schema_key {
@@ -388,15 +401,28 @@ impl<'a> Transaction<'a> {
                     }
                     endpoints(fact.bindings.iter().map(|(r, o)| (r.as_ref(), *o)), &rule)
                 };
-                if schema.algebra() != Some(&rule) || inputs.len() != 2 {
-                    return Err(MerosError::InvalidDerivationPlan);
+                let reject = |reason| MerosError::InvalidDerivationPlan {
+                    stage: DerivationStage::Write,
+                    product_index,
+                    reason,
+                };
+                if schema.algebra() != Some(&rule) {
+                    return Err(reject(Reason::RuleMismatch));
                 }
-                let product = endpoints(bindings.iter().copied(), &rule);
-                let left = inputs.first().and_then(trigger);
-                let right = inputs.last().and_then(trigger);
-                match (product, left, right) {
-                    (Some(p), Some(a), Some(b)) if composes(p, a, b) => {}
-                    _ => return Err(MerosError::InvalidDerivationPlan),
+                let mut ids = inputs.iter().copied();
+                let (Some(first), Some(second), None) = (ids.next(), ids.next(), ids.next()) else {
+                    return Err(reject(Reason::InputCount {
+                        actual: inputs.len(),
+                    }));
+                };
+                let product = endpoints(bindings.iter().copied(), &rule)
+                    .ok_or_else(|| reject(Reason::InvalidBindings))?;
+                let resolve = |id| trigger(id).ok_or_else(|| reject(Reason::InvalidInput { id }));
+                if !composes(product, resolve(first)?, resolve(second)?) {
+                    return Err(reject(Reason::InvalidWitness {
+                        inputs: [first, second],
+                        endpoints: product,
+                    }));
                 }
                 reserve_undo(&mut self.undo_log)
             },

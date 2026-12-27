@@ -39,7 +39,9 @@ pub use crate::schema::{AlgebraicAnnotation, Multiplicity, RoleSpec, RoleTarget,
 pub use crate::scope::{
     DynamicScopeWrite, ScopeMaterializer, ScopePredicate, ScopeRead, ScopeRecord, ScopeView,
 };
-pub use crate::types::{MerosError, ObjectId, Revision};
+pub use crate::types::{
+    ActualType, AnnotationReason, DerivationReason, DerivationStage, MerosError, ObjectId, Revision,
+};
 pub use crate::types::{ObjectRef, RelationId, SchemaId, ScopeId, StoreId, TypeKey};
 
 /// Implementation profiles required by the official default composition.

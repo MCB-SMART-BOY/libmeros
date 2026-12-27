@@ -13,8 +13,11 @@
 
 ## 反查谁引用了这篇笔记
 
-```sh
-cargo add libmeros@0.1.3
+当前开发版为 `0.2.0`，尚未发布。把应用和 `libmeros` 源码仓库并排检出，在应用的 `Cargo.toml` 中声明依赖。多包工作区可在 `[workspace.dependencies]` 统一声明。
+
+```toml
+[dependencies]
+libmeros = { path = "../libmeros", version = "0.2.0" }
 ```
 
 ```rust
@@ -89,15 +92,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 本库从 [Meros 的计算实现](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/crates) 提取，保留原实现的[语义规范](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/specs)作为行为参照。源码注释中的 `specs/` 指向该版本。独立包自行版本化，0.x 期间公开接口可能变化。
 
-只需关系计算时直接使用本库。需要双向链接简写、DAG、变更窗口或可选主机线程时，添加 [meros 0.4](https://crates.io/crates/meros/0.4.0)。它直接依赖本库。只要 Cargo 解析到同一来源、同一版本的 `libmeros`，就可以将现有 Store 传给 `meros::Links`，共享编号、错误和事务。
+直接使用关系计算只需本库。需要双向链接简写、DAG、变更窗口或可选主机线程时，可搭配同级源码仓库 `meros` 的 `0.5.0` 开发版。两仓需使用同一份 `libmeros 0.2.0`，才能共享 Store、对象编号、错误和事务。在 `meros` 根目录运行 `cargo +stable tree --locked -i libmeros` 查看来源，再运行 `cargo +stable test --locked -p meros -p meros-core -p meros-conformance --all-features`。注册表旧包仍使用旧接口。下游发布校验需等本库发布并可从注册表解析。
 
-旧版 `meros 0.3` 的类型仍然独立。跨包传递对象前，请按[升级说明](https://github.com/MCB-SMART-BOY/meros/blob/v0.4.0/docs/releases/v0.4.md)同步调整依赖。不同 Store 中数值相同的编号仍可能指向不同的对象。
+## 从 0.1 迁移错误处理
+
+`MerosError::InvalidDerivationPlan` 现在带有 `stage`、`product_index` 和 `reason`。按变体匹配，显示文字可以随语言变化。
+
+| 阶段 | 拒绝的例子 | 写入边界 |
+| --- | --- | --- |
+| `DerivationStage::Plan` | 两个触发相同，引用自身、后续产物或其他模式的产物 | 构造计划时检查，未写入 |
+| `DerivationStage::Closure` | 触发无法衔接、重复产物、缺边 | `MerosCore::derive` 对显式指定的引擎在开启事务前检查完整计划。默认内建引擎省去重复检查 |
+| `DerivationStage::Write` | 规则不符、输入不是有效关系、两种输入顺序都无法证明产物 | 事务记录首错，提交失败并回滚。之前已发出的编号仍保留 |
+
+`product_index` 从 0 开始。漏项没有可指向的产物，`DerivationReason::MissingEdge` 提供模式和一条缺边。直接调用 `insert_derived_relation` 也没有计划序号。自定义后端需实现 `TransactionWrite::insert_derived_relation_at`，将可选序号连同首错一起记录。`apply_derivation_plan` 允许逐批应用局部结果，逐条检查见证。模式和绑定的常规校验仍优先，失败时保留对应领域错误。
+
+`MultiplicityViolation.expected` 使用 `Multiplicity`，`IncompatibleAnnotation.reason` 使用 `AnnotationReason`，`TypeMismatch` 的预期和实际类型分别使用 `RoleTarget` 和 `ActualType`。`CodecError::Semantic` 通过 `core::error::Error::source` 返回原始 `MerosError`。编号、模式、类型键及编解码器消息可能包含私有信息。对外输出应由宿主按权限选择字段，避免直接转发 `Debug` 或 `Display`。
 
 ## 在本仓库验证改动
 
-仓库通过 [rust-toolchain.toml](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/rust-toolchain.toml) 选择 Rust 的 `stable` 通道，并请求 rustfmt 和 Clippy。开始开发时运行 `rustup update stable`，CI 每次更新到最新稳定版。这里没有另行承诺最低编译器版本。
+仓库通过 [rust-toolchain.toml](https://github.com/MCB-SMART-BOY/libmeros/blob/main/rust-toolchain.toml) 选择 Rust 的 `stable` 通道，并请求 rustfmt 和 Clippy。开始开发时运行 `rustup update stable`，CI 每次更新到最新稳定版。这里没有另行承诺最低编译器版本。
 
-根目录的 `libmeros` 与主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/xtask/src/main.rs) 共用一个 Cargo 工作区和一份 `Cargo.lock`，使用 Rust 2024 edition。默认构建只选中库。库和工具都没有第三方依赖，发布的 crate 不含 xtask 或仓库工具链配置。运行 `cargo xtask help` 查看命令。
+根目录的 `libmeros` 与主机上的[工程工具](https://github.com/MCB-SMART-BOY/libmeros/blob/main/xtask/src/main.rs) 共用一个 Cargo 工作区和一份 `Cargo.lock`，使用 Rust 2024 edition。默认构建只选中库。库和工具都没有第三方依赖，发布的 crate 不含 xtask 或仓库工具链配置。运行 `cargo xtask help` 查看命令。
 
 | 要检查的内容 | 命令 |
 | --- | --- |
@@ -111,10 +126,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 首次使用 `ci`、`portable` 或 `release-check` 前运行 `rustup target add --toolchain stable riscv64gc-unknown-none-elf`。修改尚未提交时可先用 quick 和 portable。CI 和发布预演会检查打包清单，打包遵循 Cargo 的工作树检查。发布预演可能访问注册表。
 
-要比较下游使用锁定的 crates.io 依赖和本地候选库时的行为，请在 Linux 上按照 [Meros 验证指南](https://github.com/MCB-SMART-BOY/meros/blob/v0.4.4/docs/engineering/verification.md#candidates)将五个仓库放在同一目录，在 **meros 仓库根目录**运行以下命令。两个标签指定索引和集合工具回放用的 Meros 仓库快照。
+本地运行 `cargo +stable doc --locked --no-deps -p libmeros` 阅读当前开发版 API。
 
-```sh
-cargo xtask candidates --projects .. --before v0.4.2 --after v0.4.3
-```
-
-[API 文档](https://docs.rs/libmeros/0.1.3/libmeros/) · [变更记录](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.1.3/CHANGELOG.md) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0
+[变更记录](https://github.com/MCB-SMART-BOY/libmeros/blob/main/CHANGELOG.md) · [源码与示例](https://github.com/MCB-SMART-BOY/libmeros) · MIT OR Apache-2.0

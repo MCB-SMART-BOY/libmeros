@@ -4,6 +4,7 @@
 //! pointer-width atomics on the target.
 
 mod codec_error;
+mod derivation_error;
 mod error;
 mod id;
 mod revision;
@@ -11,7 +12,8 @@ mod store_ref;
 mod type_key;
 
 pub use codec_error::CodecError;
-pub use error::MerosError;
+pub use derivation_error::{DerivationReason, DerivationStage};
+pub use error::{ActualType, AnnotationReason, MerosError};
 pub use id::{ObjectId, RelationId, SchemaId, ScopeId};
 pub use revision::Revision;
 pub use store_ref::{ObjectRef, StoreId};

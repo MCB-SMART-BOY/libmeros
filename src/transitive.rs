@@ -157,9 +157,10 @@ impl TransitiveDeriver {
     }
 }
 
-/// Compatibility extension providing `derive()` for transactional stores using
-/// the official transitive engine. The method lives on this extension trait,
-/// not on `StoreWrite`, so store backends never own a derivation algorithm.
+/// Compute transitive closure in a single transaction. Import this trait to
+/// call `store.derive()`. Use [`DeriveTransactionExt`] inside a transaction.
+///
+#[doc = include_str!("../docs/derivation.md")]
 pub trait DeriveExt: StoreWrite + TransactionalStore {
     /// Run the transitive derivation engine as one atomic transaction.
     fn derive(&mut self) -> Result<usize, MerosError>;

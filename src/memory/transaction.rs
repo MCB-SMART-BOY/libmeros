@@ -116,59 +116,22 @@ impl UndoRecord {
 /// [`Store::transaction`] (closure style) or [`Store::begin_transaction`]
 /// (statement style).
 ///
-/// # Borrow isolation and reads
+/// The handle exclusively borrows the store. Reads see pending writes, while
+/// `revision()` stays at the last committed value. Each effective step records
+/// an inverse operation. To change a relation's bindings, remove the old
+/// instance and insert a new one in the same transaction.
 ///
-/// The handle holds the store's mutable borrow exclusively: while it lives,
-/// no other code can reach that store — a compile-time guarantee, not a
-/// runtime check. Reads go through its [`Deref`] target, an immutable view of
-/// the store; because steps take effect as they validate, those reads see
-/// this transaction's own writes (RYOW). The revision counter is the one
-/// exception: it advances only at `commit`, so a mid-transaction read still
-/// reports the last committed value. No mutable access to the store is
-/// exposed through the handle, so ordinary code cannot bypass the undo log or
-/// the abort state.
+/// A failed mutation aborts the transaction. Later writes and [`Self::commit`]
+/// return the same error. Rollback restores objects and indexes, preserving
+/// the high-water mark of issued IDs. Calling [`Self::rollback`] keeps
+/// the handle open and leaves any earlier failure recorded.
 ///
-/// # The one violation path: `mem::forget` (B04)
+/// Always commit or drop the handle. Leaking it with `core::mem::forget`
+/// bypasses rollback and leaves the store in an unsettled state. Discard it
+/// or recover from a trusted snapshot. Starting another transaction on that
+/// store panics.
 ///
-/// `core::mem::forget` skips [`Drop`]: the undo log never replays and writes
-/// made before the forget persist with no revision advance — the store has
-/// lost its commit-consistency guarantees. Such a store must be discarded or
-/// recovered from a trusted state; it stays read-only usable, but no
-/// correctness promise covers the violated state, and [`Store::begin_transaction`]
-/// rejects new transactions while the forgotten transaction's marker is stuck
-/// (a hard check in every build profile — never silently overwritten). The
-/// active-transaction marker otherwise has a complete lifecycle: set at begin,
-/// released only when the transaction settles — commit, failed commit, panic
-/// unwinding or plain drop; an explicit [`rollback`](Self::rollback) keeps it
-/// because the handle stays usable (review 2.1). While it is set, dynamic-scope
-/// resolution evaluates freshly against RYOW state and bypasses the shared
-/// cache (Stage A adjudication C01/C02).
-///
-/// # Incremental undo, no deep copies
-///
-/// Every effective step records its inverse in an undo log: the touched
-/// record's old value (moved or cloned per object — never a store-wide copy),
-/// the touched index keys, and for payloads the replaced `Arc` handle. Rollback
-/// replays the log in reverse; because each entry is the exact inverse of one
-/// step's delta, any composition of steps unwinds completely. Ids issued
-/// during the transaction are deliberately *not* rewound — `next_id` never
-/// moves back, so a rolled-back id can never be reissued (no ABA ghost
-/// collisions), while a step that fails validation never consumes an id at
-/// all.
-///
-/// # Abort on error
-///
-/// The first failing step puts the transaction into the abort state: every
-/// later mutation is rejected with a replay of that first error, and
-/// `commit` applies nothing — it rolls back and replays the first error. A
-/// half-applied state can never be silently committed.
-///
-/// # Relation instances are immutable
-///
-/// There is no binding-update interface; changing a relation means removing
-/// the old instance and inserting a new one within this same transaction,
-/// which is atomic like any other composition (`specs/relation-semantics.md`,
-/// 身份与内容). Identity, schema key and bindings are fixed once written.
+#[doc = include_str!("../../docs/transactions.md")]
 pub struct Transaction<'a> {
     store: &'a mut Store,
     /// Effective changes in application order; each entry is the exact
@@ -217,10 +180,7 @@ impl<'a> Transaction<'a> {
     // step and records the undo entry. A rejected transaction replays its
     // first error instead of running the step at all.
 
-    /// Transactional [`insert`](Store::insert): a fresh data object whose id
-    /// is issued only after the type key validates. The provenance tag is
-    /// required exactly as on the store entry (specs/provenance-and-
-    /// derivation.md, 裁决 2).
+    /// [`Store::insert`] inside the transaction. Type validation precedes ID allocation.
     pub fn insert<T>(&mut self, value: T, provenance: Provenance) -> Result<ObjectId, MerosError>
     where
         T: Any + Send + Sync,
@@ -268,10 +228,7 @@ impl<'a> Transaction<'a> {
         }
     }
 
-    /// Transactional [`create_scope`](Store::create_scope): members are
-    /// validated before this scope's id is issued; the provenance tag is
-    /// required exactly as on the store entry (specs/provenance-and-
-    /// derivation.md, 裁决 2).
+    /// [`Store::create_scope`] inside the transaction. All members are checked before issuing the ID.
     pub fn create_scope<I>(
         &mut self,
         members: I,
@@ -290,14 +247,7 @@ impl<'a> Transaction<'a> {
         }
     }
 
-    /// Transactional [`create_dynamic_scope`](Store::create_dynamic_scope):
-    /// the predicate is registered as-is — there is nothing to validate, so
-    /// the only failure mode is a rejected transaction replaying its first
-    /// error. No provenance parameter exists here either: the scope's tag is
-    /// structurally `Declared` (裁决 2). The undo entry is the generic
-    /// `Inserted` record: rolling back drops the scope record and leaves no
-    /// residue (its cache entries, if any were made mid-transaction, are dead
-    /// ids that never resolve again).
+    /// Register a predicate with `Declared` provenance. Rollback removes the scope.
     pub fn create_dynamic_scope<P>(&mut self, predicate: P) -> Result<ScopeId, MerosError>
     where
         P: Fn(&Store, ObjectId) -> bool + Send + Sync + 'static,
@@ -615,11 +565,11 @@ impl Drop for Transaction<'_> {
     ///
     /// Reaching Drop means the transaction has settled one way or the other,
     /// so the active-transaction marker is released here on every path —
-    /// commit, failed commit, plain drop and unwind alike (review 2.1). An
+    /// commit, failed commit, plain drop and unwind alike. An
     /// explicit [`rollback`](Self::rollback) does *not* settle: the handle stays
     /// usable and the marker must survive until this point. The one path that
     /// skips Drop entirely is `mem::forget` — a caller contract violation whose
-    /// consequences are documented on [`Store::begin_transaction`] (B04).
+    /// consequences are documented on [`Store::begin_transaction`].
     fn drop(&mut self) {
         if !self.committed {
             self.restore();
@@ -675,19 +625,14 @@ impl Store {
         crate::transaction::TransactionalStore::transaction(self, f)
     }
 
-    /// Statement-style transaction handle for explicit lifecycle control —
-    /// the form the rollback triggers need: [`commit`](Transaction::commit),
-    /// an explicit [`rollback`](Transaction::rollback), or dropping the handle
-    /// without either (which rolls back, panic unwinding included). Same
-    /// exclusive borrow and same semantics as the closure style; use whichever
-    /// fits the call site.
+    /// Start a transaction for explicit [`Transaction::commit`] or
+    /// [`Transaction::rollback`]. Dropping the handle rolls back pending
+    /// writes, including during panic unwinding.
     ///
-    /// Panics if a previous transaction on this store was forgotten
-    /// (`mem::forget` skips the undo replay — B04 contract violation): the
-    /// leftover marker is never silently overwritten, because the violated
-    /// store has no commit-consistency guarantees and must be discarded or
-    /// recovered from a trusted state first. The check holds in release builds
-    /// too (review 2.1). Reads of a violated store keep working.
+    /// # Panics
+    ///
+    /// Panics if a previous transaction on this store was leaked. Recover
+    /// from a trusted snapshot or discard the unsettled store.
     ///
     /// ```
     /// # use libmeros::{MerosError, Provenance, Store};

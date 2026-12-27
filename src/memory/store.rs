@@ -286,18 +286,12 @@ impl Store {
         self.schemas.get(key)
     }
 
-    /// Assert an algebraic property about a registered schema's roles. The
-    /// annotation is stored inside the schema's own declaration record — no
-    /// side registry — and validated once at call time; after a successful
-    /// declaration it is always legal (specs/provenance-and-derivation.md,
-    /// 裁决 3). A schema carries at most one annotation: re-declaring is
-    /// rejected, so evolving an annotated contract means registering a new key.
+    /// Declare a rule once for a registered schema. To change it, register
+    /// a new schema key. Call [`derive`](crate::DeriveExt::derive) to generate relations.
     ///
-    /// Validation order (frozen): unknown key → [`MerosError::SchemaNotFound`];
-    /// an annotation role the schema does not declare (`r_from` checked before
-    /// `r_to`) → [`MerosError::UnknownRole`]; structural incompatibility —
-    /// already annotated, one role named twice, or a schema that does not
-    /// declare exactly two distinct roles — → [`MerosError::IncompatibleAnnotation`].
+    /// Checks the schema key first, then the source and destination role
+    /// names, then structural compatibility. Inspect [`MerosError::IncompatibleAnnotation`]
+    /// for an existing annotation, repeated role or invalid role count.
     pub fn declare_algebra(
         &mut self,
         key: &str,
@@ -585,14 +579,8 @@ impl Store {
         }
     }
 
-    /// The declared provenance tag of any existing object — data, explicit
-    /// scope, predicate-defined scope or relation instance. Every record
-    /// carries one; a dynamic scope's is structurally [`Provenance::Declared`]
-    /// because creating it *is* an explicit declaration (specs/provenance-and-
-    /// derivation.md, 裁决 2). Only unknown ids answer `None`. Like the other
-    /// point-lookup metadata (`type_key`, `relation_schema`), this is not part
-    /// of the lazy stream algebra: provenance filtering is caller-side
-    /// composition over existing iterators.
+    /// Return the provenance tag of a live object, or `None` for an unknown
+    /// ID. A predicate-defined scope always has [`Provenance::Declared`].
     pub fn provenance_of(&self, id: ObjectId) -> Option<Provenance> {
         match self.objects.get(&id) {
             Some(ObjectData::Payload(data)) => Some(data.provenance),
@@ -605,16 +593,9 @@ impl Store {
         }
     }
 
-    /// The Core-recorded lineage of a derived product instance, or `None` for
-    /// every id without one: unknown ids, removed ids (deletion clears the
-    /// record together with its product), and manual [`Provenance::Derived`]
-    /// instances — the P0 precedent keeps upper-layer derivation outside
-    /// Core's records, so `None` honestly means "no Core-recorded lineage",
-    /// not "no origin". Point-lookup metadata exactly like
-    /// [`provenance_of`](Self::provenance_of): not part of the lazy stream
-    /// algebra (specs/provenance-and-derivation.md, 裁决 2/4 same
-    /// characterization); lineage filtering is caller-side composition over
-    /// existing iterators. Returns an owned value per the frozen signature.
+    /// Return a copy of the evidence recorded when the product was derived.
+    /// Returns `None` for unknown or removed objects and for manual writes,
+    /// even if the caller supplied [`Provenance::Derived`].
     pub fn lineage_of(&self, id: ObjectId) -> Option<Lineage> {
         self.lineages.get(&id).cloned()
     }

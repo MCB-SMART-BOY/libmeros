@@ -47,13 +47,11 @@ impl fmt::Display for AnnotationReason {
     }
 }
 
-/// Domain errors returned by core operations. Keys, IDs and type names
-/// belong to the local store. Do not forward diagnostics to untrusted peers.
+/// Domain errors from store operations. Match variants and fields locally.
+/// Keys, IDs and type names may belong to a private store. Select authorized
+/// fields before reporting an error outside the process.
 ///
-/// The enum is `#[non_exhaustive]`: matching it outside this crate requires a
-/// wildcard arm, so new failure modes are additive, not breaking. All payloads
-/// are plain data, so equality is decidable and tests can assert on exact
-/// errors.
+#[doc = include_str!("../../docs/migration.md")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MerosError {

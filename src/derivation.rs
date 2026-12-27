@@ -274,21 +274,9 @@ impl DerivationPlan {
     }
 }
 
-/// The derivation record attached to every product instance produced by the
-/// derivation engine (`specs/provenance-and-derivation.md` 裁决 4). Three frozen
-/// elements: the triggering annotation itself — property plus ordered role
-/// pair; the product's schema is the rule's schema — the input instance set,
-/// for Transitive exactly the two trigger instances I₁ and I₂ (the
-/// first-production group when several could trigger a product), and
-/// `produced_at`, the revision of the store state the product enters.
-///
-/// Stored independently of relation records: 裁决 4 rejected方案 (c) — non-
-/// derived instances (the vast majority) would otherwise carry an empty field,
-/// and undo-log granularity would coarsen. Instances inserted manually with
-/// `Provenance::Derived` instances carry no
-/// recorded lineage; `lineage_of` answers `None` for them honestly — "no
-/// Meros-recorded lineage", not "no origin" (P0 precedent: upper layers run
-/// and record their own derivation).
+/// Evidence for a generated relation. The store records the rule, the first
+/// pair of triggering relations and the commit revision with the product.
+/// A manually supplied `Provenance::Derived` tag alone creates no lineage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lineage {
     rule: AlgebraicAnnotation,
@@ -297,10 +285,7 @@ pub struct Lineage {
 }
 
 impl Lineage {
-    /// Construction used by the derivation transaction primitive when it
-    /// records a product's lineage at application time (specs/
-    /// provenance-and-derivation.md, 裁决 4). Not caller-supplied:
-    /// lineages are Meros-recorded facts.
+    /// Construct the record a backend stores alongside the derived product.
     pub fn new(
         rule: AlgebraicAnnotation,
         inputs: BTreeSet<ObjectId>,
@@ -318,18 +303,15 @@ impl Lineage {
         &self.rule
     }
 
-    /// The input instance set — for Transitive exactly the two trigger
-    /// instances I₁ and I₂ of the first-production group. Reverse-lookupable
-    /// through existing primitives (`bindings_of`, `provenance_of`,
-    /// `involving_role`, …); 裁决 4 requires no new query surface for it.
+    /// The two triggering IDs as an unordered set. Their numerical order
+    /// need not match the composition order. A deleted input can still
+    /// appear here as a historical reference.
     pub fn inputs(&self) -> &BTreeSet<ObjectId> {
         &self.inputs
     }
 
-    /// The version boundary the product entered the store state at: from the
-    /// moment the product exists, this equals the committed revision — a
-    /// standalone derivation's single advance or a transaction commit's
-    /// whole-batch +1 has landed by then.
+    /// The revision at which the product entered the store. Pending
+    /// products are stamped with the revision their batch will commit.
     pub fn produced_at(&self) -> Revision {
         self.produced_at
     }

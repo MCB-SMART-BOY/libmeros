@@ -1,15 +1,6 @@
-/// The store-wide version counter: how many effective state changes have
-/// happened since the store was created.
-///
-/// Monotonic and orthogonal to object identity — identity is independent of
-/// content, while a revision only answers "when did the state last change".
-/// Observation is read-only and never advances it; every successful effective
-/// change advances it by exactly one (`checked_add`, overflow panics rather
-/// than wrapping): a data write, or a *first* registry registration —
-/// `register_type`, `register_schema`
-/// or `declare_algebra` (Stage A adjudication
-/// R01–R04; idempotent repeats and failures advance nothing). See
-/// `specs/object-model.md` (版本).
+/// Store-wide count of effective state changes. A transaction with effective
+/// writes advances it once on commit. Reads, idempotent registrations and
+/// rollbacks leave it unchanged. A rollback may still consume object IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revision(u64);
 

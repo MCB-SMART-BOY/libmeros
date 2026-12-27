@@ -68,10 +68,9 @@ pub const QUERY_STANDARD: &str = "Meros Query Standard";
 pub const DERIVATION_STANDARD: &str = "Meros Derivation Standard";
 /// Standard name owned by the Transaction contract.
 ///
-/// Used by [`validate_capability`] for standard/profile ownership checks; the
-/// v0.1 Builder composes four components and validates transactional capability
-/// through the Store component's `store.transactional` profile and the
-/// compile-time `TransactionalStore` bound.
+/// The builder checks the store's `store.transactional` profile and
+/// [`TransactionalStore`] implementation. Use [`validate_capability`] to
+/// check a standalone transaction descriptor.
 pub const TRANSACTION_STANDARD: &str = "Meros Transaction Standard";
 /// Standard name owned by the Codec component.
 pub const CODEC_STANDARD: &str = "Meros Codec Standard";
@@ -89,8 +88,7 @@ pub enum ComponentKind {
     Store,
     /// Query engine component.
     Query,
-    /// Transaction contract/coordinator capability (backend-owned in v0.1; not
-    /// a separate MerosCoreBuilder generic parameter).
+    /// Transaction support supplied by the store backend.
     Transaction,
     /// Derivation engine component.
     Derivation,
@@ -308,22 +306,13 @@ impl<S, Q, D, C> MerosCoreBuilder<S, Q, D, C> {
 
     /// Validate capability/standard declarations and assemble the composition.
     ///
-    /// Compile-time Trait bounds bind each component to its contract; this
-    /// assembly check additionally verifies that each component declares only
-    /// profiles owned by its standard, implements standard version 1.0, and
-    /// covers every required profile through the correct component.
+    /// The builder checks the store, query engine, derivation engine and codec
+    /// against their declared profiles and standard version 1.0. The store
+    /// provides transactions through [`TransactionalStore`] and must declare
+    /// `store.transactional`.
     ///
-    /// The four builder components are Store, Query, Derivation and Codec.
-    /// v0.1 deliberately does **not** take a fifth Transaction generic:
-    /// Transaction is part of the selected Store backend (`StoreTransaction`
-    /// session primitive + `TransactionalStore` coordination contract) and the
-    /// Store component must satisfy the compile-time `TransactionalStore` bound
-    /// and declare `store.transactional`. `ComponentKind::Transaction` exists
-    /// only for standalone validation of the Transaction Standard descriptor.
-    ///
-    /// Compile-time trait bounds are enforced independently of capability
-    /// declarations; a component that declares a valid standard/profile but
-    /// does not implement its contract Trait fails to compile:
+    /// A capability declaration alone cannot satisfy the Rust trait bounds.
+    /// This example declares a codec without implementing [`StateCodec`].
     ///
     /// ```compile_fail
     /// use libmeros::composition::{Capability, CapabilityProvider, MerosCore};

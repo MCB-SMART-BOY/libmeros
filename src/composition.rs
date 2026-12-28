@@ -1,4 +1,9 @@
-//! Advanced store, query, derivation and codec composition. Start with [`crate::Store`] for ordinary reads and writes.
+//! 组合存储、查询、推导与编解码组件。使用内置实现读写数据时，从 [`crate::Store`] 开始。
+//!
+//! - 用 [`MerosCore::builder`] 选择组件，[`MerosCoreBuilder::build`] 校验组合。
+//! - 自定义存储请核对 [`TransactionWrite`] 的首错记录和 [`TransactionControl`] 的回滚约定。
+//! - 更换 [`Deriver`] 前，先看 [`DeriveExt`] 中完整计划与局部写入的区别。
+//! - 自定义快照格式见 [`StateCodec`]，保存具体载荷时用 [`CodecRegistry`] 注册编解码器。
 
 use alloc::vec::Vec;
 use core::fmt;

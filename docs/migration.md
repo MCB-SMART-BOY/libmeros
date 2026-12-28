@@ -1,10 +1,12 @@
 # 从 0.1 迁移到 0.2
 
-在应用的 `Cargo.toml` 中将依赖改成 `libmeros = "0.2.0"`，运行 `cargo check --all-targets` 检查匹配分支和自定义后端。有效的 CSR v1 快照无需转换。若旧快照中的推导依据无效，恢复时仍可能被拒绝。请保留原始字节，先检查来源和输入关系。
+在应用的 `Cargo.toml` 中将依赖改成 `libmeros = "0.2.0"`，在项目根目录运行 `cargo +stable check --all-targets` 检查匹配分支和自定义后端。有效的 CSR v1 快照无需转换。若旧快照中的推导依据无效，恢复时仍可能被拒绝。请保留原始字节，先检查来源和输入关系。
 
 ## 用字段判断失败原因
 
 模式定义了每个角色可以绑定什么、需要绑定几个对象。例如一条引用必须有一个目标，漏写目标会得到 `MissingRole`。绑定两个不同的目标会得到 `MultiplicityViolation`，可以直接检查角色、预期基数和实际个数。
+
+在已添加 `libmeros 0.2.0` 的示例项目中，用以下程序替换 `src/main.rs`，在项目根目录运行 `cargo +stable run --quiet`。
 
 ```rust
 use libmeros::{MerosError, Multiplicity, Provenance::Declared, Store};
@@ -30,9 +32,22 @@ fn main() -> Result<(), MerosError> {
         }) if role == "to"
     ));
     assert_eq!(db.relations_of("cites")?.count(), 0);
+    let link = db.insert_relation("cites", &[("from", note), ("to", a)], Declared)?;
+    assert!(db.related(note, "cites", "from", "to")?.eq([(link, a)]));
+    println!("已修正引用目标为“{}”", db.get::<&str>(a)?);
     Ok(())
 }
 ```
+
+预期输出
+
+```text
+已修正引用目标为“测量 A”
+```
+
+这里直接调用 `Store`，前两次失败都没有写入引用。若在事务中遇到同样的写入错误，请结束失败事务，再用新事务写入修正值。主动回滚不会清除内置事务的首错。
+
+## 改写匹配分支
 
 | 原匹配位置 | 0.2 中的字段 |
 | --- | --- |
@@ -55,7 +70,7 @@ fn main() -> Result<(), MerosError> {
 
 ## 更换存储后端
 
-实现 `TransactionWrite` 时将原来的 `insert_derived_relation` 改为 `insert_derived_relation_at`，在 `inputs: BTreeSet<ObjectId>` 之后增加 `product_index: Option<usize>`。默认的直接写入方法传入 `None`，`apply_derivation_plan` 按顺序传入 `Some(i)`。先校验，再发号。失败时在记录事务首错前带上位置，使后续写入、`check_write` 和提交保留同一个错误。
+实现 [`TransactionWrite`](https://docs.rs/libmeros/0.2.0/libmeros/composition/trait.TransactionWrite.html) 时将原来的 `insert_derived_relation` 改为 `insert_derived_relation_at`，在 `inputs: BTreeSet<ObjectId>` 之后增加 `product_index: Option<usize>`。默认的直接写入方法传入 `None`，`apply_derivation_plan` 按顺序传入 `Some(i)`。先校验，再发号。失败时在记录事务首错前带上位置，使后续写入、`check_write` 和提交保留同一个错误。
 
 ## 处理恢复错误
 

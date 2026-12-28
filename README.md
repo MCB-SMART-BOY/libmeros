@@ -5,77 +5,84 @@
     <img src="https://raw.githubusercontent.com/MCB-SMART-BOY/libmeros/v0.2.0/assets/brand/logo-light.svg" alt="libmeros" width="314">
   </picture>
 </h1>
-<!-- End of the repository header. Rustdoc starts with the text below. -->
 
-**libmeros 是一个可独立使用的 Rust 内存关系库。** 它把值、集合和关系都当作有编号的对象。两篇笔记之间可以有多次引用，评审可以只指向其中一次。库只依赖 `core` 和 `alloc`，无需启动服务。
+**libmeros 是可独立嵌入 Rust 程序的内存关系库。** 《缓存设计》两次引用《压测记录》，怎样只给第二次引用写评语？只存一对笔记编号会丢掉这一区别。libmeros 给每次引用分配独立编号，评语可以直接指向一次引用。
 
-[安装包](https://crates.io/crates/libmeros/0.2.0) · [API 文档](https://docs.rs/libmeros/0.2.0/libmeros/) · [从 0.1 迁移](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.2.0/docs/migration.md) · [变更记录](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.2.0/CHANGELOG.md)
+- **只需要对象、具名角色、集合、事务和推导**，用 `libmeros` 即可。库使用 `no_std + alloc`，无第三方依赖，目标须支持指针宽度的原子操作，程序须提供堆分配器。
+- **需要双向链接简写、有向无环图（DAG）检查或多线程运行时**，可用 [Meros](https://github.com/MCB-SMART-BOY/meros/blob/v0.5.0/docs/guides/library-choice.md)。运行时需显式启用 `runtime`，并且需要 `std`。应用和 `meros` 依赖同一来源、同一版本的 `libmeros` 时，可以[共用同一个 Store](docs/README.md#让-meros-读取已有引用)。
+- **需要持久化或访问控制**，应用负责鉴权、保存快照及确认外部写入。`Store` 写入需要独占访问，库不读写文件、不联网、不启动后台服务。
 
-## 反查谁引用了这篇笔记
+[0.2.0 安装包](https://crates.io/crates/libmeros/0.2.0) · [API 参考](https://docs.rs/libmeros/0.2.0/libmeros/) · [使用指南](docs/README.md) · [从 0.1 迁移](docs/migration.md) · [变更记录](CHANGELOG.md)
 
-在现有 Rust 项目里运行 `cargo add libmeros@0.2.0`，或在 `Cargo.toml` 中加入依赖。
+## 只给第二次引用写评语
 
-```toml
-[dependencies]
-libmeros = "0.2.0"
+安装 [Rust stable](https://rustup.rs/) 后，在空目录中运行以下命令。首次下载依赖需要连接 crates.io。
+
+```sh
+cargo +stable new --bin --vcs none cite-demo
+cd cite-demo
+cargo +stable add libmeros@=0.2.0
 ```
 
-把这段代码保存为 `src/main.rs`，运行 `cargo run`。
+你现在位于 `cite-demo`，用下面的代码替换 `src/main.rs`。`cites` 把一篇笔记连到另一篇笔记。`review` 的 `citation` 角色只接收一次 `cites` 引用，`comment` 角色接收一条评语。
 
 ```rust
-use libmeros::{MerosError, Provenance::Declared, Store};
+use libmeros::{MerosError, Multiplicity::ExactlyOne, Provenance::Declared, RoleTarget, Store};
 
 fn main() -> Result<(), MerosError> {
     let mut db = Store::new();
     db.register_type::<&str>("note")?;
-    db.register_data_relation("cites", [("from", "note"), ("to", "note")])?;
+    let cites = db.register_data_relation("cites", [("from", "note"), ("to", "note")])?;
+    db.register_schema("review", [
+        ("citation", RoleTarget::RelationOf(cites), ExactlyOne),
+        ("comment", RoleTarget::Data("note".into()), ExactlyOne),
+    ])?;
 
     let a = db.insert("缓存设计", Declared)?;
     let b = db.insert("压测记录", Declared)?;
-    let link = db.insert_relation("cites", &[("from", a), ("to", b)], Declared)?;
+    let roles = [("from", a), ("to", b)];
+    let first = db.insert_relation("cites", &roles, Declared)?;
+    let second = db.insert_relation("cites", &roles, Declared)?;
+    assert_ne!(first, second);
+    assert!(db.related(b, "cites", "to", "from")?.eq([(first, a), (second, a)]));
 
-    let mut sources = db.related(b, "cites", "to", "from")?;
-    let (id, source) = sources.next().expect("已有一条引用");
-    assert_eq!((id, source), (link, a));
-    assert!(sources.next().is_none());
-    println!("{} 引用了 {}", db.get::<&str>(source)?, db.get::<&str>(b)?);
-    assert!(db.related(a, "cites", "from", "to")?.eq([(link, b)]));
+    let text = db.insert("请核对单位", Declared)?;
+    let review = db.insert_relation(
+        "review", &[("citation", second.object_id()), ("comment", text)], Declared,
+    )?;
+    let count = db.related(first.object_id(), "review", "citation", "comment")?.count();
+    let mut comments = db.related(second.object_id(), "review", "citation", "comment")?;
+    let (id, note) = comments.next().expect("第二次引用应有评语");
+    assert_eq!(count, 0);
+    assert_eq!((id, note), (review, text));
+    assert_eq!(comments.count(), 0); // 第二次引用也没有其他评语
+    println!("第一次引用有 {count} 条评语");
+    println!("第二次引用的评语是「{}」", db.get::<&str>(note)?);
     Ok(())
 }
 ```
 
-输出为 `缓存设计 引用了 压测记录`。写入时用 `from` 和 `to` 标记两端。反查时从 `b` 的 `to` 角色出发，读出承担 `from` 角色的对象。正查时从 `a` 出发，依次传入 `from` 和 `to`。
-
-`related` 的每一项都是一对编号，分别标识这次引用和另一端的笔记。合法查询没有匹配时返回空迭代器，拼错角色会得到 `MerosError::UnknownRole`。示例里用的是静态字符串。从文件读进来的文字可以注册为 `String`。
-
-## 接下来要做什么
-
-| 需求 | 用法 |
-| --- | --- |
-| 给第二次引用单独写评语 | 用 `link.object_id()` 绑定到 `RoleTarget::RelationOf` 角色。见[评审示例](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.2.0/examples/review.rs) |
-| 组织嵌套集合 | `create_scope` 可以接收笔记和关系的对象编号。`contains_member` 检查直接成员，`reachable` 沿嵌套集合递归查询 |
-| 同时修改笔记和引用 | 用 `transaction` 一起提交，失败时撤销。见[事务和快照恢复](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.2.0/docs/transactions.md) |
-| 找出间接依赖并核对依据 | 给关系声明传递规则，显式调用 `derive`，用 `lineage_of` 查输入。见[推导指南](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.2.0/docs/derivation.md) |
-| 定位写入失败或替换底层实现 | 按错误变体和字段处理。见[错误迁移指南](https://github.com/MCB-SMART-BOY/libmeros/blob/v0.2.0/docs/migration.md)和[组件接口](https://docs.rs/libmeros/0.2.0/libmeros/composition/) |
-
-## 嵌入应用
-
-`Store` 的写入需要独占访问。对象载荷要求 `'static + Send + Sync`。目标平台需支持指针宽度的原子操作，`no_std` 程序需要提供堆分配器。可选的 `fallible-writes` 只检查撤销日志和关系绑定的空间预留，内存耗尽仍可能终止程序。
-
-数据留在内存里。库不读写文件、不联网，也不创建后台线程。需要持久化时由应用保存 `BoundStore::export` 的结果。回滚可能消耗编号，即使 `revision()` 没变也可能需要保存新快照。
-
-单独使用以上功能只需 `libmeros`。需要双向链接简写、DAG 或主机运行时，可再看 [Meros](https://github.com/MCB-SMART-BOY/meros)。两者交换对象和错误时应使用同一份 `libmeros`，可用 `cargo tree -d` 检查重复版本。源码注释里的 `specs/` 指向提取本库时的[关系语义规范](https://github.com/MCB-SMART-BOY/meros/tree/aaff1000278d35d94c75b1cf390378cd32d67a24/specs)。
-
-## 运行源码示例
-
-在[源码仓库](https://github.com/MCB-SMART-BOY/libmeros)根目录使用 Rust stable。
+在刚才进入的 `cite-demo` 目录运行程序。
 
 ```sh
-cargo +stable run --locked --example backlinks
-cargo +stable run --locked --example review
-cargo +stable run --locked --example transaction
+cargo +stable run --quiet
 ```
 
-`review` 和 `transaction` 用断言验证结果，正常退出即通过。`cargo +stable xtask quick` 会运行三个示例、格式检查、Clippy、默认与全特性测试，包括三份指南中的 Rust 代码。`cargo +stable xtask help` 列出快照回放、长测和裸机构建等命令。
+预期输出
 
-MIT OR Apache-2.0
+```text
+第一次引用有 0 条评语
+第二次引用的评语是「请核对单位」
+```
+
+`related(b, "cites", "to", "from")` 从被引用的笔记反查来源。两次结果的来源都是 `a`，引用编号却不同。`second.object_id()` 让第二次引用本身成为评审对象。测试这一点时，可以把写入评语那行的 `second` 换成 `first`，程序会在读取第二次评语时失败。改回 `second` 后重新运行即可。
+
+## 继续使用
+
+- [给引用分组、正查和反查](docs/README.md) · 用上面的数据试试嵌套集合，了解关系和集合各自适合表达什么。
+- [同时修改多条记录](docs/transactions.md) · 分清主动回滚与写入失败，避免从快照恢复后重用已发出的编号。
+- [推导间接依赖](docs/derivation.md) · 检查一条新关系由哪两条输入产生，了解删除输入后的行为。
+- [处理写入和恢复错误](docs/migration.md) · 按错误变体和字段处理，查看 0.2 的破坏性改动。
+- [从源码运行测试](CONTRIBUTING.md) · 查看[评审](examples/review.rs)和[事务](examples/transaction.rs)示例，运行跨进程回放和裸机构建。
+
+许可协议为 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，任选其一。

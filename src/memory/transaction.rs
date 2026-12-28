@@ -505,10 +505,13 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Explicit rollback trigger: replay the undo log in reverse right now,
-    /// restoring objects, all indexes and the revision completely. The handle
-    /// stays usable — later steps accumulate a fresh undo log, and dropping
-    /// without commit still rolls them back. Issued ids are never rewound.
+    /// 撤销当前未提交的写入，恢复对象和索引。修订号不变，已发出的编号不会重用。
+    ///
+    /// 尚未发生写入错误时，可以用同一事务继续写入。之后若未提交就释放句柄，
+    /// 新写入的内容也会撤销。
+    ///
+    /// 写入已经失败时，回滚不会清除首错。后续写入及 [`commit`](Self::commit)
+    /// 都会返回同一错误。请结束这个事务，修正输入后再开启新事务。
     pub fn rollback(&mut self) {
         self.restore();
     }

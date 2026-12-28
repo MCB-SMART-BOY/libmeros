@@ -80,7 +80,8 @@ pub trait TransactionControl {
     fn commit(self) -> Result<(), MerosError>
     where
         Self: Sized;
-    /// Roll back all changes, leaving the handle usable if applicable.
+    /// 撤销未提交的修改。内置 [`Transaction`](crate::Transaction) 会保留首错，
+    /// 仅在尚无写入错误时允许继续写入。更换后端时，请核对该实现的句柄复用约定。
     fn rollback(&mut self);
 }
 
